@@ -59,7 +59,7 @@ try{
  Write-Host "Restoring archive into fdora..." -ForegroundColor Yellow
  $start=New-Object System.Diagnostics.ProcessStartInfo
  $start.FileName=$pgRestore
- $start.Arguments="--clean --if-exists --no-owner --no-acl --exit-on-error --host 127.0.0.1 --port $Port --username $AdminUser --dbname fdora " + [char]34 + $resolved + [char]34
+ $start.Arguments="--clean --if-exists --no-owner --no-acl --exit-on-error --role fdora_app --host 127.0.0.1 --port $Port --username $AdminUser --dbname fdora " + [char]34 + $resolved + [char]34
  $start.UseShellExecute=$false;$start.CreateNoWindow=$true
  $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
  $start.EnvironmentVariables["PGPASSWORD"]=$password
