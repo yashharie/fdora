@@ -328,6 +328,85 @@ function ProductManagement({ token, role }: { token: string; role: string }) {
   </div>;
 }
 
+
+type PosTable = { id: string; table_number: string; capacity: number; is_occupied: boolean };
+type CreatedPosOrder = { id: string; order_number: number; order_type: string; table_number: string | null; status: string; item_count: number; subtotal: string; kitchen_ticket_number: number; message: string };
+
+function PointOfSale({ token }: { token: string }) {
+  const [products, setProducts] = useState<CatalogProduct[]>([]);
+  const [categories, setCategories] = useState<CatalogCategory[]>([]);
+  const [tables, setTables] = useState<PosTable[]>([]);
+  const [orderType, setOrderType] = useState<"dine_in" | "takeaway">("dine_in");
+  const [tableId, setTableId] = useState("");
+  const [categoryId, setCategoryId] = useState("all");
+  const [search, setSearch] = useState("");
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [created, setCreated] = useState<CreatedPosOrder | null>(null);
+
+  async function refresh() {
+    setLoading(true); setError("");
+    try {
+      const [p, c, t] = await Promise.all([
+        apiRequest<CatalogProduct[]>("/api/v1/products", undefined, token),
+        apiRequest<CatalogCategory[]>("/api/v1/categories", undefined, token),
+        apiRequest<PosTable[]>("/api/v1/tables", undefined, token)
+      ]);
+      setProducts(p.filter(item => item.is_available)); setCategories(c); setTables(t);
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not load point of sale."); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void refresh(); }, [token]);
+
+  const visibleProducts = products.filter(p =>
+    (categoryId === "all" || p.category_id === categoryId) &&
+    (p.name.toLowerCase().includes(search.toLowerCase()) || (p.category_name || "").toLowerCase().includes(search.toLowerCase()))
+  );
+  const cartLines = products.filter(p => (cart[p.id] || 0) > 0);
+  const total = cartLines.reduce((sum, p) => sum + Number(p.current_price) * cart[p.id], 0);
+  const availableTables = tables.filter(t => !t.is_occupied);
+
+  function add(product: CatalogProduct) {
+    setCreated(null); setCart(v => ({ ...v, [product.id]: Math.min((v[product.id] || 0) + 1, 99) }));
+  }
+  function changeQuantity(id: string, amount: number) {
+    setCart(v => { const next = { ...v }; const quantity = (next[id] || 0) + amount; if (quantity <= 0) delete next[id]; else next[id] = Math.min(quantity, 99); return next; });
+  }
+  async function submitOrder() {
+    if (!cartLines.length) { setError("Add at least one product to the order."); return; }
+    if (orderType === "dine_in" && !tableId) { setError("Select an available table."); return; }
+    setSaving(true); setError(""); setCreated(null);
+    try {
+      const result = await apiRequest<CreatedPosOrder>("/api/v1/orders", {
+        order_type: orderType, table_id: orderType === "dine_in" ? tableId : null,
+        items: cartLines.map(p => ({ product_id: p.id, quantity: cart[p.id] }))
+      }, token, "POST");
+      setCreated(result); setCart({}); setTableId(""); await refresh();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not save order."); }
+    finally { setSaving(false); }
+  }
+
+  return <div className="pos-workspace">
+    <div className="pos-toolbar"><div><h2>Point of Sale</h2><p>Create a dine-in or takeaway order.</p></div><button className="text-button" onClick={() => void refresh()}>Refresh menu ↻</button></div>
+    {error && <div className="auth-alert">{error}</div>}
+    {created && <div className="pos-success"><b>Order #{created.order_number} saved successfully</b><span>{created.order_type === "dine_in" ? `Table ${created.table_number}` : "Takeaway"} · {created.item_count} items · Rs. {Number(created.subtotal).toLocaleString("en-LK", { minimumFractionDigits: 2 })}</span><small>Kitchen ticket #{created.kitchen_ticket_number} created. Printing will be connected in the kitchen module.</small></div>}
+    <div className="pos-type-switch"><button className={orderType === "dine_in" ? "selected" : ""} onClick={() => { setOrderType("dine_in"); setTableId(""); }}>Dine-in</button><button className={orderType === "takeaway" ? "selected" : ""} onClick={() => { setOrderType("takeaway"); setTableId(""); }}>Takeaway</button></div>
+    {orderType === "dine_in" && <section className="panel pos-tables"><div className="panel-heading"><div><h2>Select a table</h2><p>Occupied tables cannot receive a new order.</p></div><span className="period-tag">{availableTables.length} AVAILABLE</span></div><div className="pos-table-grid">{tables.map(table => <button key={table.id} disabled={table.is_occupied} className={`pos-table ${table.is_occupied ? "occupied" : ""} ${tableId === table.id ? "chosen" : ""}`} onClick={() => setTableId(table.id)}><b>{table.table_number}</b><small>{table.is_occupied ? "Occupied" : `${table.capacity} seats`}</small></button>)}</div>{tables.length === 0 && <p className="catalog-empty">No restaurant tables have been configured yet.</p>}</section>}
+    <div className="pos-main-grid">
+      <section className="panel pos-menu"><div className="panel-heading"><div><h2>Menu</h2><p>Select items to add them to the order.</p></div></div><input className="pos-search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search menu items…" /><div className="pos-categories"><button className={categoryId === "all" ? "active" : ""} onClick={() => setCategoryId("all")}>All items</button>{categories.map(c => <button key={c.id} className={categoryId === c.id ? "active" : ""} onClick={() => setCategoryId(c.id)}>{c.name}</button>)}</div>
+        {loading ? <p className="catalog-empty">Loading menu…</p> : <div className="pos-product-grid">{visibleProducts.map(product => <button className="pos-product" key={product.id} onClick={() => add(product)}><span><b>{product.name}</b><small>{product.category_name || "Menu item"}</small></span><strong>Rs. {Number(product.current_price).toLocaleString("en-LK", { minimumFractionDigits: 2 })}</strong><i>+ Add</i></button>)}</div>}
+        {!loading && visibleProducts.length === 0 && <p className="catalog-empty">No available products match your search.</p>}
+      </section>
+      <section className="panel pos-cart"><div className="panel-heading"><div><h2>Current order</h2><p>{cartLines.length} different items</p></div><button className="text-button" onClick={() => setCart({})}>Clear</button></div>
+        {cartLines.length === 0 ? <div className="pos-cart-empty"><ShoppingBag size={28}/><b>Your order is empty</b><small>Add menu items to get started.</small></div> : <div className="pos-cart-lines">{cartLines.map(product => <div className="pos-cart-line" key={product.id}><div><b>{product.name}</b><small>Rs. {Number(product.current_price).toLocaleString("en-LK", { minimumFractionDigits: 2 })} each</small></div><div className="pos-quantity"><button onClick={() => changeQuantity(product.id, -1)}>−</button><b>{cart[product.id]}</b><button onClick={() => changeQuantity(product.id, 1)}>+</button></div><strong>Rs. {(Number(product.current_price) * cart[product.id]).toLocaleString("en-LK", { minimumFractionDigits: 2 })}</strong></div>)}</div>}
+        <div className="pos-total"><span>Order subtotal</span><b>Rs. {total.toLocaleString("en-LK", { minimumFractionDigits: 2 })}</b></div><button className="primary-button pos-submit" disabled={saving || loading || cartLines.length === 0 || (orderType === "dine_in" && !tableId)} onClick={() => void submitOrder()}>{saving ? "Saving order…" : "Create order & kitchen ticket"}</button><small className="pos-note">Payment is collected after the customer finishes. This step does not mark the order as paid.</small>
+      </section>
+    </div>
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -373,7 +452,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
