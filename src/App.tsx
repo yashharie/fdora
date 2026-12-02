@@ -930,20 +930,22 @@ function Reports({ token }: { token: string }) {
 }
 
 
-function Dashboard({token,onNavigate}:{token:string;onNavigate:(section:Section)=>void}) {
+function Dashboard({token,role,onNavigate}:{token:string;role:string;onNavigate:(section:Section)=>void}) {
   const today=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Colombo"});
   const [data,setData]=useState<ReportData|null>(null);
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const money=(value:string)=>Number(value||0).toLocaleString("en-LK",{minimumFractionDigits:2,maximumFractionDigits:2});
   useEffect(()=>{
+    if(role==="waiter"){setLoading(false);return;}
     let active=true;
     apiRequest<ReportData>("/api/v1/reports?from="+today+"&to="+today,undefined,token)
       .then(result=>{if(active)setData(result);})
       .catch(e=>{if(active)setError(e instanceof Error?e.message:"Unable to load today's figures.");})
       .finally(()=>{if(active)setLoading(false);});
     return ()=>{active=false;};
-  },[token,today]);
+  },[token,today,role]);
+  if(role==="waiter")return <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28}/></div><h2>Welcome to F DORA</h2><p>Your service workspace is ready. Create orders and check table availability from the navigation.</p></section>;
   return <div className="dashboard-live">
     {error&&<div className="staff-alert error">{error}</div>}
     <div className="stats-grid">
@@ -1007,7 +1009,7 @@ function App() {
       sectionContent = <Reports token={auth.token} />;
       break;
     case "Dashboard":
-      sectionContent = <Dashboard token={auth.token} onNavigate={setActive} />;
+      sectionContent = <Dashboard token={auth.token} role={auth.user.role} onNavigate={setActive} />;
       break;
     default:
       sectionContent = <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28} /></div><h2>{active} workspace</h2><p>This module is part of the implementation plan. Its screens and backend workflows will be added in the next development stages.</p><span className="coming-tag">MODULE IN DEVELOPMENT</span></section>;
@@ -1023,7 +1025,7 @@ function App() {
         </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list">
-          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses" && item.label !== "Cash Closing"))).map(({ label, icon: Icon }) => (
+          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses" && item.label !== "Cash Closing" && item.label !== "Reports"))).map(({ label, icon: Icon }) => (
             <button key={label} className={active === label ? "nav-item active" : "nav-item"} onClick={() => setActive(label)}>
               <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
               {label === "Orders" && <i className="nav-count">4</i>}
