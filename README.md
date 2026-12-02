@@ -2,7 +2,7 @@
 
 An offline-first Windows point-of-sale (POS) application for restaurant operations. F DORA is designed to launch on one computer and support future waiter tablets over the restaurant's local network.
 
-> **Project status:** Initial repository scaffold and early API development. Most restaurant workflows are still planned and are not ready for live use.
+> **Project status:** Early development. Authentication and Owner staff administration are implemented in the API and desktop UI. POS, database installation, printing and end-to-end validation are still in progress. This is not ready for live restaurant use.
 
 ## Goals
 
@@ -15,24 +15,40 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 - Offline operation for core POS workflows.
 - Backups, audit history, error logging and recovery.
 - A guided Windows installer.
-- Future waiter-tablet ordering over the local network.
+- Future waiter-tablet ordering over the restaurant LAN.
 
-## Planned technology
+## Technology
 
 | Layer | Technology |
 | --- | --- |
 | Desktop shell | Tauri 2 |
 | Frontend | React, TypeScript, Vite |
-| Backend/API | Rust |
+| Backend/API | Rust, Axum |
 | Database | PostgreSQL |
 | Communication | Local HTTP/REST API |
 | Printing | Windows printer integration and ESC/POS where supported |
 | Reports | PDF and Excel |
-| Distribution | Windows installer |
+| Distribution | Windows NSIS installer |
 
-PostgreSQL will run locally for the initial single-computer deployment. The API and database will be structured so additional devices can connect over the restaurant LAN later. Internet access is not required for local billing or LAN ordering.
+PostgreSQL will run locally for the initial single-computer deployment. The API binds to `127.0.0.1` by default. Internet access is not required for local billing or LAN ordering.
 
-## Planned modules
+## Authentication and staff
+
+- No public registration or sign-up screen.
+- First-run setup creates one Owner account with a unique temporary password and one-time offline recovery key.
+- The Owner must change the temporary password before accessing catalog data.
+- Passwords are hashed with Argon2id; bearer sessions and recovery keys are stored as hashes.
+- Repeated failed login attempts trigger a temporary account lockout.
+- Owner-only staff administration supports Cashier/Waiter creation, editing, disable/reactivate, password reset and audit history.
+- Email-based recovery and OS-protected access-token storage are not implemented yet.
+
+## Desktop API lifecycle
+
+The Tauri shell now has a managed API process lifecycle. In release builds it looks for the bundled `fdora-api.exe`, starts it on loopback, waits for the database readiness endpoint, and stops the child process when the desktop exits. For development, `FDORA_API_EXECUTABLE` can point to a locally built API executable.
+
+The API process requires `DATABASE_URL`. PostgreSQL provisioning and secure storage of this connection string are not yet automated, so the desktop can open without the API when that configuration or executable is missing. See [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md) for build and development instructions.
+
+## Main workflows planned
 
 1. Dashboard
 2. POS — dine-in and takeaway
@@ -47,45 +63,24 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 11. User roles and permissions
 12. Settings, backups and diagnostics
 
-## Authentication design
-
-- No public registration or sign-up screen.
-- First-run setup creates one Owner account with a unique temporary password and one-time offline recovery key.
-- The Owner must change the temporary password before accessing catalog data.
-- Passwords are hashed with Argon2id; bearer sessions and recovery keys are stored as hashes.
-- Repeated failed login attempts trigger a temporary account lockout.
-- The recovery email is captured during setup. Email-based verification/reset is planned but not yet connected to the email delivery service; offline recovery-key reset is implemented in the API.
-- The initial authentication API is implemented but has not yet been compiled or integration-tested. The desktop login/setup screens and OS-protected token storage are still pending.
-- Owner-only staff overview/list/create/update/password-reset endpoints support staff account creation, role changes, disable/reactivate, forced password reset, last-login tracking and audit history. The interactive staff-management UI and end-to-end tests are pending.
-- Each local database receives an anonymous installation UUID. It is not transmitted by default; cross-restaurant totals require a separate central registry service and explicit Owner opt-in.
-
-## Main workflows
-
-### Dine-in
-1. Cashier opens a table and adds items.
-2. Cashier prints a kitchen ticket.
-3. Additional items can be added later; each additional ticket contains only newly added items.
-4. The table remains occupied until full payment is completed.
-5. Cashier records payment, prints the receipt and the table becomes available.
-
-### Takeaway
-1. Cashier creates a takeaway order; customer name and phone are optional.
-2. Cashier prints the kitchen ticket.
-3. Cashier records payment and prints the customer receipt.
-
-### Future waiter tablets
-Waiters can select a table, create or update its order, and submit it over the local network. In the planned initial workflow, the cashier remains responsible for billing and payment.
-
-## Offline and connectivity behavior
+## Offline behavior
 
 - Billing, order entry, printing and local reports are intended to work without internet.
 - Email delivery requires internet. Failed or offline sends will be queued for retry.
 - Waiter tablets require the host computer to be running and the restaurant LAN to be available.
 - Sending scheduled emails while the desktop window is closed requires a Windows background component or scheduled task. If the PC is powered off at the scheduled time, delivery can resume only after it starts again.
 
-## Installation target
+## Development
 
-The intended customer experience is one guided Windows installer. It will install/configure F DORA and its required local components, including PostgreSQL, without requiring the customer to install programming languages or development tools. A printer driver may still be needed depending on the printer model.
+Install Node.js and Rust on a Windows development machine. PostgreSQL must also be installed and configured for API development until the guided installer is completed.
+
+```powershell
+npm install
+cargo build --release --manifest-path services/api/Cargo.toml
+npm run tauri dev
+```
+
+For development, configure `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before starting Tauri. Never commit credentials.
 
 ## Development principles
 
@@ -95,43 +90,23 @@ The intended customer experience is one guided Windows installer. It will instal
 - Save transactions before printing; support safe reprints.
 - Preserve historical item prices when product prices change.
 - Audit sensitive actions such as voids, refunds, discounts and cash variances.
-- Never commit credentials or secrets.
 - Test on the target Windows machine and actual receipt printer before release.
 
-## Planned repository structure
-
-```text
-fdora/
-├── apps/
-│   └── desktop/       # Tauri + React desktop application
-├── services/
-│   └── api/           # Rust API and business logic
-├── database/
-│   └── migrations/    # PostgreSQL schema migrations
-├── docs/              # Architecture and operations documentation
-└── README.md
-```
-
-## Development status
+## Current status
 
 | Area | Status |
 | --- | --- |
-| Requirements and initial architecture | Planned |
-| Repository documentation | Started |
-| Desktop application scaffold | Initial shell created; build not yet verified |
-| Rust API | Health checks, first-run Owner setup, login sessions, password change/recovery, and authenticated read-only catalog endpoints added; build and integration tests pending |
-| PostgreSQL schema and migrations | Initial schema and migration added; review and integration tests pending |
-| Authentication | Initial API endpoints and database migration added; desktop screens, email recovery delivery, and production security review pending |
-| Staff usage tracking | Owner-only summary/list/create/update and audit APIs added; interactive management UI and tests pending |
-| Restaurant installation counting | Anonymous local installation ID and privacy-safe UI status added; central registry and opt-in registration not yet implemented |
-| Catalog API | Authenticated read-only endpoints added; management operations pending |
+| Requirements and initial architecture | Documented |
+| Desktop shell and frontend | Initial UI and authentication/staff screens implemented |
+| Rust API | Authentication, staff administration, audit and read-only catalog endpoints added; PostgreSQL integration tests pending |
+| Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
+| PostgreSQL schema | Migrations added; execution and integration tests pending |
 | POS and order workflows | Not started |
 | Printing | Not started |
 | Reports and email delivery | Not started |
-| API contract documentation | Initial endpoints documented |
-| Windows installer | Not started |
-| API smoke-test script | Added; execution pending |
-| Automated and on-device testing | Not started |
+| OS-protected token storage | Not started |
+| PostgreSQL installer/bootstrap | Not started |
+| Windows installer validation | Not started |
 
 ## License
 
