@@ -1652,12 +1652,18 @@ async fn create_database_backup(
     State(state):State<AppState>,
     headers:HeaderMap,
 )->Result<Json<BackupCreated>,StatusCode>{
-    require_owner(&state,&headers).await?;
+    let owner=require_owner(&state,&headers).await?;
     let backup=tokio::task::spawn_blocking(perform_database_backup).await
         .map_err(|error|{
             tracing::error!(?error,"backup worker failed");
             StatusCode::INTERNAL_SERVER_ERROR
         })??;
+    if let Err(error)=sqlx::query(
+        "INSERT INTO audit_logs(actor_id,action,entity_type,details) VALUES($1,'database.backup.created','backup',$2)"
+    ).bind(owner.id).bind(serde_json::json!({"filename":backup.filename,"size_bytes":backup.size_bytes}))
+      .execute(&state.db).await {
+        tracing::warn!(?error,"backup was created but its audit event could not be saved");
+    }
     Ok(Json(backup))
 }
 
