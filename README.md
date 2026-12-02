@@ -115,6 +115,7 @@ fdora/
 | Reports and email delivery | Not started |
 | API contract documentation | Initial endpoints documented |
 | Windows installer | Not started |
+| API smoke-test script | Added; execution pending |
 | Automated and on-device testing | Not started |
 
 ## License
