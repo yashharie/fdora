@@ -12,7 +12,7 @@ Only the Owner can view or update the restaurant profile. The name, address, pho
 4. The API runs PostgreSQL `pg_dump` in custom archive format and verifies the archive with `pg_restore --list` before reporting success.
 5. The archive is saved under `Documents/F DORA Backups` as `fdora-backup-<timestamp>.dump`.
 
-PostgreSQL command-line tools (`pg_dump` and `pg_restore`) must be installed. Keep another copy on an encrypted external drive or trusted cloud storage. A backup on the same computer does not protect against drive failure, theft, ransomware or fire.
+PostgreSQL command-line tools (`pg_dump` and `pg_restore`) must be installed. Backup archives are not encrypted and contain sensitive business records and authentication hashes. Restrict local access and protect off-device copies with encrypted storage. Keep another copy on an encrypted external drive or trusted encrypted cloud storage. A backup on the same computer does not protect against drive failure, theft, ransomware or fire.
 
 ## Verify a backup
 
