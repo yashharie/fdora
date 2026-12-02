@@ -12,7 +12,7 @@ use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
-use std::{env, net::SocketAddr, time::Duration};
+use std::{env, io::Read, net::SocketAddr, time::Duration};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use uuid::Uuid;
@@ -57,6 +57,7 @@ struct BackupCreated {
     filename: String,
     path: String,
     size_bytes: u64,
+    sha256: String,
     created_at_epoch: u64,
 }
 
@@ -1645,7 +1646,32 @@ fn perform_database_backup() -> Result<BackupCreated,StatusCode>{
     }
     let metadata=std::fs::metadata(&path).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     if metadata.len()==0 {let _=std::fs::remove_file(&path);return Err(StatusCode::INTERNAL_SERVER_ERROR);}
-    Ok(BackupCreated{filename,path:path.to_string_lossy().into_owned(),size_bytes:metadata.len(),created_at_epoch:epoch})
+
+    // Hash the completed archive in bounded chunks so large restaurant databases
+    // do not need to be loaded entirely into memory.
+    let mut archive=std::fs::File::open(&path).map_err(|error|{
+        tracing::error!(?error,"could not open completed backup for checksum");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let mut hasher=Sha256::new();
+    let mut buffer=[0_u8;64*1024];
+    loop {
+        let bytes=archive.read(&mut buffer).map_err(|error|{
+            tracing::error!(?error,"could not read completed backup for checksum");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        if bytes==0 {break;}
+        hasher.update(&buffer[..bytes]);
+    }
+    let sha256=format!("{:x}",hasher.finalize());
+    let checksum_path=path.with_file_name(format!("{filename}.sha256"));
+    let checksum_contents=format!("{sha256}  {filename}\\n");
+    if let Err(error)=std::fs::write(&checksum_path,checksum_contents) {
+        let _=std::fs::remove_file(&path);
+        tracing::error!(?error,"could not write backup checksum sidecar");
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok(BackupCreated{filename,path:path.to_string_lossy().into_owned(),size_bytes:metadata.len(),sha256,created_at_epoch:epoch})
 }
 
 async fn create_database_backup(
@@ -1660,7 +1686,7 @@ async fn create_database_backup(
         })??;
     if let Err(error)=sqlx::query(
         "INSERT INTO audit_logs(actor_id,action,entity_type,details) VALUES($1,'database.backup.created','backup',$2)"
-    ).bind(owner.id).bind(serde_json::json!({"filename":backup.filename.clone(),"size_bytes":backup.size_bytes}))
+    ).bind(owner.id).bind(serde_json::json!({"filename":backup.filename.clone(),"size_bytes":backup.size_bytes,"sha256":backup.sha256.clone()}))
       .execute(&state.db).await {
         tracing::warn!(?error,"backup was created but its audit event could not be saved");
     }
