@@ -167,6 +167,8 @@
 @media(max-width:900px){.reports-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.reports-two-column{grid-template-columns:1fr}.reports-date-form{grid-template-columns:1fr}.reports-date-form button{width:100%}.reports-bar-row{grid-template-columns:75px minmax(35px,1fr) auto}.reports-bar-row>b{font-size:8px}}
 @media print{
+  .reports-workspace,.reports-workspace *{visibility:visible!important}
+  .reports-workspace{position:absolute;left:0;top:0;width:100%}
   .sidebar,.topbar,.welcome-row,.reports-filter,.reports-export-actions,footer{display:none!important}
   .main-area,.page-content{padding:0!important;margin:0!important}
   .reports-workspace{gap:10px}.reports-kpis article,.reports-panel{break-inside:avoid;background:#fff!important;border:1px solid #bbb!important;color:#111!important}
