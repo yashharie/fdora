@@ -119,7 +119,7 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: 
   </div>;
 }
 
-\ntype Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
+type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
 
 const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Dashboard", icon: LayoutDashboard },
