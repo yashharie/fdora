@@ -47,6 +47,16 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 11. User roles and permissions
 12. Settings, backups and diagnostics
 
+## Authentication design
+
+- No public registration or sign-up screen.
+- First-run setup creates one Owner account with a unique temporary password and one-time offline recovery key.
+- The Owner must change the temporary password before accessing catalog data.
+- Passwords are hashed with Argon2id; bearer sessions and recovery keys are stored as hashes.
+- Repeated failed login attempts trigger a temporary account lockout.
+- The recovery email is captured during setup. Email-based verification/reset is planned but not yet connected to the email delivery service; offline recovery-key reset is implemented in the API.
+- The initial authentication API is implemented but has not yet been compiled or integration-tested. The desktop login/setup screens and OS-protected token storage are still pending.
+
 ## Main workflows
 
 ### Dine-in
@@ -107,9 +117,10 @@ fdora/
 | Requirements and initial architecture | Planned |
 | Repository documentation | Started |
 | Desktop application scaffold | Initial shell created; build not yet verified |
-| Rust API | Health checks and initial read-only category, product and table endpoints added; not yet tested |
+| Rust API | Health checks, first-run Owner setup, login sessions, password change/recovery, and authenticated read-only catalog endpoints added; build and integration tests pending |
 | PostgreSQL schema and migrations | Initial schema and migration added; review and integration tests pending |
-| Catalog API | Initial read-only endpoints added; management operations pending |
+| Authentication | Initial API endpoints and database migration added; desktop screens, email recovery delivery, and production security review pending |
+| Catalog API | Authenticated read-only endpoints added; management operations pending |
 | POS and order workflows | Not started |
 | Printing | Not started |
 | Reports and email delivery | Not started |
