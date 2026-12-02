@@ -3,7 +3,7 @@ use argon2::{
     Argon2,
 };
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header::AUTHORIZATION, HeaderMap, StatusCode},
     routing::{get, patch, post},
     Json, Router,
@@ -1417,6 +1417,170 @@ async fn get_bill_receipt(
     }))
 }
 
+
+#[derive(Deserialize)]
+struct ReportRange {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+fn valid_report_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes.iter().enumerate().all(|(i, byte)| {
+            matches!(i, 4 | 7) || byte.is_ascii_digit()
+        })
+}
+
+async fn reports(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(range): Query<ReportRange>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner" | "cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let from = range.from.as_deref().unwrap_or("2000-01-01");
+    let to = range.to.as_deref().unwrap_or("2999-12-31");
+    if !valid_report_date(from) || !valid_report_date(to) || from > to {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let summary = sqlx::query_scalar::<_, serde_json::Value>(
+        "WITH paid AS (
+            SELECT b.id, b.total_amount, o.type::text AS order_type, p.method::text AS method
+            FROM bills b
+            JOIN orders o ON o.id = b.order_id
+            JOIN payments p ON p.bill_id = b.id
+            WHERE b.status = 'issued' AND p.status = 'paid'
+              AND (p.paid_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
+        ), expense_totals AS (
+            SELECT COALESCE(SUM(amount), 0) AS total
+            FROM expenses
+            WHERE status = 'active'
+              AND (recorded_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
+        )
+        SELECT jsonb_build_object(
+            'sales', COALESCE((SELECT SUM(total_amount) FROM paid), 0)::numeric(14,2)::text,
+            'bill_count', (SELECT COUNT(*) FROM paid),
+            'average_bill', COALESCE((SELECT AVG(total_amount) FROM paid), 0)::numeric(14,2)::text,
+            'expenses', (SELECT total FROM expense_totals)::numeric(14,2)::text,
+            'sales_less_expenses',
+                (COALESCE((SELECT SUM(total_amount) FROM paid), 0) - (SELECT total FROM expense_totals))::numeric(14,2)::text
+        )",
+    )
+    .bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to calculate report summary");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let daily = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'date', day::text, 'sales', sales::numeric(14,2)::text, 'bills', bills
+        ) ORDER BY day), '[]'::jsonb)
+        FROM (
+            SELECT (p.paid_at AT TIME ZONE 'Asia/Colombo')::date AS day,
+                   SUM(b.total_amount) AS sales, COUNT(DISTINCT b.id)::bigint AS bills
+            FROM bills b JOIN payments p ON p.bill_id=b.id
+            WHERE b.status='issued' AND p.status='paid'
+              AND (p.paid_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
+            GROUP BY day
+        ) daily_sales",
+    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to calculate daily sales report");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let payment_breakdown = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'method', method, 'amount', amount::numeric(14,2)::text, 'transactions', transactions
+        ) ORDER BY method), '[]'::jsonb)
+        FROM (
+            SELECT p.method::text AS method, SUM(p.amount) AS amount, COUNT(*)::bigint AS transactions
+            FROM payments p JOIN bills b ON b.id=p.bill_id
+            WHERE b.status='issued' AND p.status='paid'
+              AND (p.paid_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
+            GROUP BY p.method
+        ) methods",
+    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to calculate payment breakdown");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let service_breakdown = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'service', service, 'amount', amount::numeric(14,2)::text, 'bills', bills
+        ) ORDER BY service), '[]'::jsonb)
+        FROM (
+            SELECT o.type::text AS service, SUM(b.total_amount) AS amount, COUNT(*)::bigint AS bills
+            FROM bills b JOIN orders o ON o.id=b.order_id JOIN payments p ON p.bill_id=b.id
+            WHERE b.status='issued' AND p.status='paid'
+              AND (p.paid_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
+            GROUP BY o.type
+        ) services",
+    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to calculate service breakdown");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let expense_breakdown = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'category', category, 'amount', amount::numeric(14,2)::text, 'records', records
+        ) ORDER BY amount DESC), '[]'::jsonb)
+        FROM (
+            SELECT category, SUM(amount) AS amount, COUNT(*)::bigint AS records
+            FROM expenses
+            WHERE status='active'
+              AND (recorded_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
+            GROUP BY category
+        ) categories",
+    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to calculate expense breakdown");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let cash_sessions = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'business_date', cs.business_date::text,
+            'opening_cash', cs.opening_cash::numeric(14,2)::text,
+            'cash_sales', COALESCE((
+                SELECT SUM(p.amount) FROM payments p
+                WHERE p.cash_session_id=cs.id AND p.method='cash' AND p.status='paid'
+            ),0)::numeric(14,2)::text,
+            'cash_expenses', COALESCE((
+                SELECT SUM(e.amount) FROM expenses e
+                WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'
+            ),0)::numeric(14,2)::text,
+            'expected_closing_cash', cs.expected_closing_cash::numeric(14,2)::text,
+            'actual_closing_cash', cs.actual_closing_cash::numeric(14,2)::text,
+            'variance', cs.variance::numeric(14,2)::text,
+            'closed_at', cs.closed_at::text
+        ) ORDER BY cs.business_date DESC), '[]'::jsonb)
+        FROM cash_sessions cs
+        WHERE cs.business_date BETWEEN $1::date AND $2::date",
+    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load cash closing history");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(serde_json::json!({
+        "from": from,
+        "to": to,
+        "timezone": "Asia/Colombo",
+        "summary": summary,
+        "daily": daily,
+        "payment_breakdown": payment_breakdown,
+        "service_breakdown": service_breakdown,
+        "expense_breakdown": expense_breakdown,
+        "cash_sessions": cash_sessions,
+        "profit_note": "Sales less recorded expenses is an operating estimate, not net profit. Ingredient costs, payroll and other unrecorded costs are not included."
+    })))
+}
+
 fn valid_cash_amount(value: &str) -> bool {
     let value = value.trim();
     if value.is_empty() || value.len() > 13 { return false; }
@@ -1955,6 +2119,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/cash-session", get(get_cash_session))
         .route("/api/v1/cash-sessions", post(open_cash_session))
         .route("/api/v1/cash-sessions/:session_id/close", post(close_cash_session))
+        .route("/api/v1/reports", get(reports))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
