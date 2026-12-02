@@ -28,9 +28,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "resources": {
-      "../services/api/target/release/fdora-api.exe": "fdora-api.exe"
+      "../services/api/target/release/fdora-api.exe": "fdora-api.exe",
+      "../scripts/setup-postgresql.ps1": "setup-postgresql.ps1"
     },
     "shortDescription": "Restaurant billing and management system",
     "category": "Business"
