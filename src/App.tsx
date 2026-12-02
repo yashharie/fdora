@@ -69,7 +69,8 @@ function App() {
 
           {active === "Dashboard" ? (
             <>
-              <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>\n              <div className="stats-grid">
+              <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
+              <div className="stats-grid">
                 <article className="stat-card"><div className="stat-top"><span>Today’s sales</span><span className="stat-icon red"><CircleDollarSign size={19} /></span></div><strong>Rs. 48,250.00</strong><small className="positive"><TrendingUp size={13} /> 12.8% <em>vs yesterday</em></small><div className="sparkline red-line"><span /><span /><span /><span /><span /><span /><span /><span /></div></article>
                 <article className="stat-card"><div className="stat-top"><span>Total orders</span><span className="stat-icon gold"><ClipboardList size={19} /></span></div><strong>36</strong><small className="positive"><TrendingUp size={13} /> 8.2% <em>vs yesterday</em></small><div className="sparkline gold-line"><span /><span /><span /><span /><span /><span /><span /><span /></div></article>
                 <article className="stat-card"><div className="stat-top"><span>Occupied tables</span><span className="stat-icon green"><Table2 size={19} /></span></div><strong>08 <small className="muted-total">/ 12</small></strong><small className="neutral">4 tables available</small><div className="progress-track"><span style={{ width: "66%" }} /></div></article>
