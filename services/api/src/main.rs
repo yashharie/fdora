@@ -1665,7 +1665,7 @@ fn perform_database_backup() -> Result<BackupCreated,StatusCode>{
     }
     let sha256=format!("{:x}",hasher.finalize());
     let checksum_path=path.with_file_name(format!("{filename}.sha256"));
-    let checksum_contents=format!("{sha256}  {filename}\\n");
+    let checksum_contents=format!("{sha256}  {filename}\n");
     if let Err(error)=std::fs::write(&checksum_path,checksum_contents) {
         let _=std::fs::remove_file(&path);
         tracing::error!(?error,"could not write backup checksum sidecar");
