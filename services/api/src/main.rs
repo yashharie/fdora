@@ -1532,6 +1532,150 @@ async fn pay_order_cash(
     })))
 }
 
+
+async fn get_cash_session(
+    State(state): State<AppState>, headers: HeaderMap,
+) -> Result<Json<Option<CashSessionResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let row = sqlx::query_as::<_, CashSessionResponse>(
+        "SELECT cs.id,cs.business_date::text AS business_date, \
+         cs.opening_cash::numeric(12,2)::text AS opening_cash, \
+         COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.cash_session_id=cs.id AND p.method='cash' AND p.status='paid'),0)::numeric(12,2)::text AS cash_sales, \
+         COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'),0)::numeric(12,2)::text AS cash_expenses, \
+         COALESCE(cs.expected_closing_cash, cs.opening_cash \
+           + COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.cash_session_id=cs.id AND p.method='cash' AND p.status='paid'),0) \
+           - COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'),0))::numeric(12,2)::text AS expected_closing_cash, \
+         u.display_name AS opened_by,cs.opened_at::text AS opened_at, \
+         cu.display_name AS closed_by,cs.actual_closing_cash::numeric(12,2)::text AS actual_closing_cash, \
+         cs.variance::numeric(12,2)::text AS variance,cs.closed_at::text AS closed_at \
+         FROM cash_sessions cs JOIN users u ON u.id=cs.opened_by LEFT JOIN users cu ON cu.id=cs.closed_by \
+         ORDER BY cs.business_date DESC,cs.opened_at DESC LIMIT 1",
+    ).fetch_optional(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load cash register session");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(row))
+}
+
+async fn open_cash_session(
+    State(state): State<AppState>, headers: HeaderMap,
+    Json(request): Json<OpenCashSessionRequest>,
+) -> Result<(StatusCode, Json<CashSessionResponse>), StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !valid_cash_amount(&request.opening_cash) { return Err(StatusCode::BAD_REQUEST); }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let open_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM cash_sessions WHERE closed_at IS NULL)",
+    ).fetch_one(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to check open cash register");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    if open_exists { return Err(StatusCode::CONFLICT); }
+    let session_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO cash_sessions(opened_by,opening_cash,business_date) \
+         VALUES($1,$2::numeric,(NOW() AT TIME ZONE 'Asia/Colombo')::date) RETURNING id",
+    ).bind(user.id).bind(request.opening_cash.trim()).fetch_one(&mut *tx).await.map_err(|error| {
+        if error.to_string().to_lowercase().contains("unique") { StatusCode::CONFLICT }
+        else { tracing::error!(?error, "failed to open cash register"); StatusCode::INTERNAL_SERVER_ERROR }
+    })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'cash_session.opened','cash_session',$2,$3)")
+        .bind(user.id).bind(session_id).bind(serde_json::json!({"opening_cash":request.opening_cash.trim()}))
+        .execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to audit cash register opening");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let row = sqlx::query_as::<_, CashSessionResponse>(
+        "SELECT cs.id,cs.business_date::text AS business_date,cs.opening_cash::numeric(12,2)::text AS opening_cash, \
+         '0.00'::text AS cash_sales,'0.00'::text AS cash_expenses,cs.opening_cash::numeric(12,2)::text AS expected_closing_cash, \
+         u.display_name AS opened_by,cs.opened_at::text AS opened_at,NULL::text AS closed_by,NULL::text AS actual_closing_cash, \
+         NULL::text AS variance,NULL::text AS closed_at FROM cash_sessions cs JOIN users u ON u.id=cs.opened_by WHERE cs.id=$1",
+    ).bind(session_id).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load newly opened cash register");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn close_cash_session(
+    State(state): State<AppState>, headers: HeaderMap, Path(session_id): Path<Uuid>,
+    Json(request): Json<CloseCashSessionRequest>,
+) -> Result<Json<CashSessionResponse>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !valid_cash_amount(&request.actual_closing_cash) { return Err(StatusCode::BAD_REQUEST); }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let session = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT opening_cash::numeric(12,2)::text,business_date::text,closed_at::text \
+         FROM cash_sessions WHERE id=$1 FOR UPDATE",
+    ).bind(session_id).fetch_optional(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to lock cash session for closing");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?.ok_or(StatusCode::NOT_FOUND)?;
+    if session.2.is_some() { return Err(StatusCode::CONFLICT); }
+    let cash_sales: String = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount),0)::numeric(12,2)::text FROM payments \
+         WHERE cash_session_id=$1 AND method='cash' AND status='paid'",
+    ).bind(session_id).fetch_one(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to total cash sales");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let cash_expenses: String = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount),0)::numeric(12,2)::text FROM expenses \
+         WHERE cash_session_id=$1 AND method='cash' AND status='active'",
+    ).bind(session_id).fetch_one(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to total cash expenses");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let expected: String = sqlx::query_scalar(
+        "SELECT ($1::numeric + $2::numeric - $3::numeric)::numeric(12,2)::text",
+    ).bind(&session.0).bind(&cash_sales).bind(&cash_expenses).fetch_one(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to calculate expected cash"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let variance: String = sqlx::query_scalar(
+        "SELECT ($1::numeric - $2::numeric)::numeric(12,2)::text",
+    ).bind(request.actual_closing_cash.trim()).bind(&expected).fetch_one(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to calculate cash variance"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    sqlx::query("UPDATE cash_sessions SET closed_by=$1,actual_closing_cash=$2::numeric,expected_closing_cash=$3::numeric,variance=$4::numeric,closed_at=NOW() WHERE id=$5")
+        .bind(user.id).bind(request.actual_closing_cash.trim()).bind(&expected).bind(&variance).bind(session_id)
+        .execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to close cash session");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'cash_session.closed','cash_session',$2,$3)")
+        .bind(user.id).bind(session_id).bind(serde_json::json!({
+            "business_date":session.1,"opening_cash":session.0,"cash_sales":cash_sales,
+            "cash_expenses":cash_expenses,"expected_closing_cash":expected,
+            "actual_closing_cash":request.actual_closing_cash.trim(),"variance":variance
+        })).execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to audit cash register closing");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(?error, "failed to commit cash register closing");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let row = sqlx::query_as::<_, CashSessionResponse>(
+        "SELECT cs.id,cs.business_date::text AS business_date,cs.opening_cash::numeric(12,2)::text AS opening_cash, \
+         $2::text AS cash_sales,$3::text AS cash_expenses,cs.expected_closing_cash::numeric(12,2)::text AS expected_closing_cash, \
+         u.display_name AS opened_by,cs.opened_at::text AS opened_at,cu.display_name AS closed_by, \
+         cs.actual_closing_cash::numeric(12,2)::text AS actual_closing_cash,cs.variance::numeric(12,2)::text AS variance, \
+         cs.closed_at::text AS closed_at FROM cash_sessions cs JOIN users u ON u.id=cs.opened_by \
+         LEFT JOIN users cu ON cu.id=cs.closed_by WHERE cs.id=$1",
+    ).bind(session_id).bind(cash_sales).bind(cash_expenses).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load closed cash session");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(row))
+}
+
 async fn list_tables(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1720,6 +1864,29 @@ async fn cancel_expense(
     Ok(Json(MessageResponse { message: "Expense cancelled and audit record saved." }))
 }
 
+
+#[derive(Deserialize)]
+struct OpenCashSessionRequest { opening_cash: String }
+
+#[derive(Deserialize)]
+struct CloseCashSessionRequest { actual_closing_cash: String }
+
+#[derive(Serialize, FromRow)]
+struct CashSessionResponse {
+    id: Uuid,
+    business_date: String,
+    opening_cash: String,
+    cash_sales: String,
+    cash_expenses: String,
+    expected_closing_cash: String,
+    opened_by: String,
+    opened_at: String,
+    closed_by: Option<String>,
+    actual_closing_cash: Option<String>,
+    variance: Option<String>,
+    closed_at: Option<String>,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -1762,6 +1929,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/expense-categories", get(list_expense_categories).post(create_expense_category))
         .route("/api/v1/expenses", get(list_expenses).post(create_expense))
         .route("/api/v1/expenses/:expense_id/cancel", post(cancel_expense))
+        .route("/api/v1/cash-session", get(get_cash_session))
+        .route("/api/v1/cash-sessions", post(open_cash_session))
+        .route("/api/v1/cash-sessions/:session_id/close", post(close_cash_session))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
