@@ -13,9 +13,6 @@ try {
 
     Write-Host "Generating the F DORA Windows application icon..." -ForegroundColor Cyan
     & (Join-Path $PSScriptRoot "generate-windows-icon.ps1")
-    if ($LASTEXITCODE -ne 0) {
-        throw "Windows icon generation failed."
-    }
 
     Write-Host "Building the F DORA local API for Windows..." -ForegroundColor Cyan
     cargo build --release --manifest-path "services/api/Cargo.toml"
