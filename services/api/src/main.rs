@@ -844,6 +844,136 @@ async fn admin_list_audit_logs(
     Ok(Json(logs))
 }
 
+
+#[derive(Deserialize)]
+struct CreateCategoryRequest {
+    name: String,
+    sort_order: Option<i32>,
+}
+
+#[derive(Serialize)]
+struct CreatedCategoryResponse {
+    id: Uuid,
+    name: String,
+    sort_order: i32,
+}
+
+#[derive(Deserialize)]
+struct CreateProductRequest {
+    category_id: Option<Uuid>,
+    name: String,
+    description: Option<String>,
+    current_price: String,
+    is_available: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct UpdateProductRequest {
+    category_id: Option<Uuid>,
+    name: Option<String>,
+    description: Option<String>,
+    current_price: Option<String>,
+    is_available: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct MutationMessage {
+    message: &'static str,
+}
+
+fn valid_price(value: &str) -> bool {
+    let Ok(price) = value.parse::<f64>() else { return false };
+    price.is_finite() && price >= 0.0 && price <= 9_999_999_999.99
+}
+
+async fn create_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateCategoryRequest>,
+) -> Result<(StatusCode, Json<CreatedCategoryResponse>), StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let name = request.name.trim();
+    if name.is_empty() || name.len() > 80 { return Err(StatusCode::BAD_REQUEST); }
+    let sort_order = request.sort_order.unwrap_or(0);
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin category creation");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let row = sqlx::query_as::<_, CreatedCategoryResponse>(
+        "INSERT INTO product_categories (name, sort_order) VALUES ($1, $2) RETURNING id, name, sort_order",
+    )
+    .bind(name)
+    .bind(sort_order)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        if error.to_string().contains("unique") { StatusCode::CONFLICT }
+        else { tracing::error!(?error, "failed to create category"); StatusCode::INTERNAL_SERVER_ERROR }
+    })?;
+    sqlx::query("INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES ($1, 'product_category.created', 'product_category', $2, $3)")
+        .bind(owner.id).bind(row.id).bind(serde_json::json!({"name": row.name, "sort_order": row.sort_order}))
+        .execute(&mut *tx).await.map_err(|error| { tracing::error!(?error, "failed to audit category creation"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    tx.commit().await.map_err(|error| { tracing::error!(?error, "failed to commit category creation"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn create_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateProductRequest>,
+) -> Result<(StatusCode, Json<ProductResponse>), StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let name = request.name.trim();
+    if name.is_empty() || name.len() > 140 || !valid_price(&request.current_price) { return Err(StatusCode::BAD_REQUEST); }
+    if let Some(category_id) = request.category_id {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM product_categories WHERE id = $1 AND is_active = TRUE)")
+            .bind(category_id).fetch_one(&state.db).await.map_err(|error| { tracing::error!(?error, "category validation failed"); StatusCode::INTERNAL_SERVER_ERROR })?;
+        if !exists { return Err(StatusCode::BAD_REQUEST); }
+    }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let row = sqlx::query_as::<_, ProductResponse>(
+        "INSERT INTO products (category_id, name, description, current_price, is_available) VALUES ($1, $2, $3, $4::numeric, $5) RETURNING id, category_id, (SELECT name FROM product_categories WHERE id = products.category_id) AS category_name, name, description, current_price::text AS current_price, is_available",
+    )
+    .bind(request.category_id).bind(name).bind(request.description.as_deref().map(str::trim)).bind(&request.current_price).bind(request.is_available.unwrap_or(true))
+    .fetch_one(&mut *tx).await.map_err(|error| { tracing::error!(?error, "failed to create product"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    sqlx::query("INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES ($1, 'product.created', 'product', $2, $3)")
+        .bind(owner.id).bind(row.id).bind(serde_json::json!({"name": row.name, "current_price": row.current_price}))
+        .execute(&mut *tx).await.map_err(|error| { tracing::error!(?error, "failed to audit product creation"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    tx.commit().await.map_err(|error| { tracing::error!(?error, "failed to commit product creation"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<Uuid>,
+    Json(request): Json<UpdateProductRequest>,
+) -> Result<Json<MutationMessage>, StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    if request.name.is_none() && request.category_id.is_none() && request.description.is_none() && request.current_price.is_none() && request.is_available.is_none() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if let Some(name) = request.name.as_deref() {
+        if name.trim().is_empty() || name.trim().len() > 140 { return Err(StatusCode::BAD_REQUEST); }
+    }
+    if request.current_price.as_deref().is_some_and(|price| !valid_price(price)) { return Err(StatusCode::BAD_REQUEST); }
+    if let Some(category_id) = request.category_id {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM product_categories WHERE id = $1 AND is_active = TRUE)")
+            .bind(category_id).fetch_one(&state.db).await.map_err(|error| { tracing::error!(?error, "category validation failed"); StatusCode::INTERNAL_SERVER_ERROR })?;
+        if !exists { return Err(StatusCode::BAD_REQUEST); }
+    }
+    let result = sqlx::query(
+        "UPDATE products SET category_id = COALESCE($1, category_id), name = COALESCE($2, name), description = COALESCE($3, description), current_price = COALESCE($4::numeric, current_price), is_available = COALESCE($5, is_available), updated_at = NOW() WHERE id = $6 AND is_active = TRUE",
+    )
+    .bind(request.category_id).bind(request.name.as_deref().map(str::trim)).bind(request.description.as_deref().map(str::trim)).bind(request.current_price.as_deref()).bind(request.is_available).bind(product_id)
+    .execute(&state.db).await.map_err(|error| { tracing::error!(?error, "failed to update product"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if result.rows_affected() == 0 { return Err(StatusCode::NOT_FOUND); }
+    sqlx::query("INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES ($1, 'product.updated', 'product', $2, $3)")
+        .bind(owner.id).bind(product_id).bind(serde_json::json!({"name_changed": request.name.is_some(), "price_changed": request.current_price.is_some(), "availability": request.is_available}))
+        .execute(&state.db).await.map_err(|error| { tracing::error!(?error, "failed to audit product update"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok(Json(MutationMessage { message: "Product updated." }))
+}
+
 async fn list_categories(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -932,8 +1062,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/change-password", post(change_password))
         .route("/api/v1/auth/recover", post(recover_password))
-        .route("/api/v1/categories", get(list_categories))
-        .route("/api/v1/products", get(list_products))
+        .route("/api/v1/categories", get(list_categories).post(create_category))
+        .route("/api/v1/products", get(list_products).post(create_product))
+        .route("/api/v1/products/:product_id", patch(update_product))
         .route("/api/v1/tables", get(list_tables))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
