@@ -22,6 +22,34 @@ struct AppState {
     db: PgPool,
 }
 
+
+#[derive(Serialize, FromRow)]
+struct RestaurantSettings {
+    restaurant_name: String,
+    address: String,
+    phone: String,
+    email: String,
+    receipt_footer: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateRestaurantSettings {
+    restaurant_name: String,
+    address: String,
+    phone: String,
+    email: String,
+    receipt_footer: String,
+}
+
+#[derive(Serialize)]
+struct BackupCreated {
+    filename: String,
+    path: String,
+    size_bytes: u64,
+    created_at_epoch: u64,
+}
+
 #[derive(Serialize)]
 struct HealthResponse {
     status: &'static str,
@@ -1434,6 +1462,136 @@ fn valid_report_date(value: &str) -> bool {
         })
 }
 
+
+async fn get_restaurant_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<RestaurantSettings>, StatusCode> {
+    require_owner(&state, &headers).await?;
+    let settings = sqlx::query_as::<_, RestaurantSettings>(
+        "SELECT restaurant_name, address, phone, email, receipt_footer, updated_at::text AS updated_at
+         FROM restaurant_settings WHERE singleton_id = 1",
+    )
+    .fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load restaurant settings");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(settings))
+}
+
+async fn update_restaurant_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<UpdateRestaurantSettings>,
+) -> Result<Json<RestaurantSettings>, StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let restaurant_name=request.restaurant_name.trim();
+    let address=request.address.trim();
+    let phone=request.phone.trim();
+    let email=request.email.trim().to_lowercase();
+    let receipt_footer=request.receipt_footer.trim();
+    if restaurant_name.is_empty() || restaurant_name.len()>120 || address.len()>500
+        || phone.len()>40 || email.len()>254 || receipt_footer.len()>300
+        || (!email.is_empty() && (!email.contains('@') || email.chars().any(char::is_whitespace))) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut tx=state.db.begin().await.map_err(|error|{
+        tracing::error!(?error,"failed to begin restaurant settings update");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let settings=sqlx::query_as::<_,RestaurantSettings>(
+        "UPDATE restaurant_settings SET restaurant_name=$1,address=$2,phone=$3,email=$4,receipt_footer=$5,
+         updated_by=$6,updated_at=NOW() WHERE singleton_id=1
+         RETURNING restaurant_name,address,phone,email,receipt_footer,updated_at::text AS updated_at"
+    ).bind(restaurant_name).bind(address).bind(phone).bind(&email).bind(receipt_footer).bind(owner.id)
+      .fetch_one(&mut *tx).await.map_err(|error|{
+        tracing::error!(?error,"failed to update restaurant settings");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,details) VALUES($1,'settings.restaurant.updated','settings',$2)")
+        .bind(owner.id).bind(serde_json::json!({"restaurant_name":restaurant_name}))
+        .execute(&mut *tx).await.map_err(|error|{
+            tracing::error!(?error,"failed to audit settings update");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    tx.commit().await.map_err(|error|{
+        tracing::error!(?error,"failed to commit restaurant settings");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(settings))
+}
+
+fn database_connection_parts() -> Result<(String,String,String,String,String),StatusCode> {
+    let url=env::var("DATABASE_URL").map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
+    let (_,rest)=url.split_once("://").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let (credentials,host_and_db)=rest.split_once('@').ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let (username,password)=credentials.split_once(':').ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let (host_port,database)=host_and_db.split_once('/').ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let (host,port)=host_port.rsplit_once(':').ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if [username,password,host,port,database].iter().any(|part|part.is_empty()) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok((username.to_string(),password.to_string(),host.to_string(),port.to_string(),database.split('?').next().unwrap_or(database).to_string()))
+}
+
+fn find_postgres_tool(name:&str)->Option<std::path::PathBuf>{
+    if let Ok(path)=std::env::var("PATH") {
+        for folder in std::env::split_paths(&path) {
+            let candidate=folder.join(if cfg!(windows){format!("{name}.exe")}else{name.to_string()});
+            if candidate.is_file(){return Some(candidate);}
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(program_files)=env::var("ProgramFiles") {
+        if let Ok(versions)=std::fs::read_dir(std::path::Path::new(&program_files).join("PostgreSQL")) {
+            let mut folders=versions.filter_map(Result::ok).map(|entry|entry.path()).collect::<Vec<_>>();
+            folders.sort();
+            folders.reverse();
+            for folder in folders {
+                let candidate=folder.join("bin").join(format!("{name}.exe"));
+                if candidate.is_file(){return Some(candidate);}
+            }
+        }
+    }
+    None
+}
+
+async fn create_database_backup(
+    State(state):State<AppState>,
+    headers:HeaderMap,
+)->Result<Json<BackupCreated>,StatusCode>{
+    require_owner(&state,&headers).await?;
+    let pg_dump=find_postgres_tool("pg_dump").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let (username,password,host,port,database)=database_connection_parts()?;
+    let profile=env::var("USERPROFILE").or_else(|_|env::var("HOME")).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+    let backup_dir=std::path::PathBuf::from(profile).join("Documents").join("F DORA Backups");
+    std::fs::create_dir_all(&backup_dir).map_err(|error|{
+        tracing::error!(?error,"failed to create backup directory");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.as_secs();
+    let filename=format!("fdora-backup-{epoch}.dump");
+    let path=backup_dir.join(&filename);
+    let result=std::process::Command::new(pg_dump)
+        .arg("--format=custom").arg("--no-owner").arg("--no-acl")
+        .arg("--host").arg(host).arg("--port").arg(port)
+        .arg("--username").arg(username).arg("--dbname").arg(database)
+        .arg("--file").arg(&path)
+        .env("PGPASSWORD",password)
+        .output().map_err(|error|{
+            tracing::error!(?error,"could not start pg_dump");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
+    if !result.status.success(){
+        let _=std::fs::remove_file(&path);
+        tracing::error!(stderr=%String::from_utf8_lossy(&result.stderr),"pg_dump failed");
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let metadata=std::fs::metadata(&path).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
+    if metadata.len()==0 {let _=std::fs::remove_file(&path);return Err(StatusCode::INTERNAL_SERVER_ERROR);}
+    Ok(Json(BackupCreated{filename,path:path.to_string_lossy().into_owned(),size_bytes:metadata.len(),created_at_epoch:epoch}))
+}
+
 async fn reports(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2128,6 +2286,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/cash-session", get(get_cash_session))
         .route("/api/v1/cash-sessions", post(open_cash_session))
         .route("/api/v1/cash-sessions/:session_id/close", post(close_cash_session))
+        .route("/api/v1/settings/restaurant", get(get_restaurant_settings).patch(update_restaurant_settings))
+        .route("/api/v1/admin/backups", post(create_database_backup))
         .route("/api/v1/reports", get(reports))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
