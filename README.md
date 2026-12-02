@@ -46,7 +46,7 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 
 The Tauri shell now has a managed API process lifecycle. In release builds it looks for the bundled `fdora-api.exe`, starts it on loopback, waits for the database readiness endpoint, and stops the child process when the desktop exits. For development, `FDORA_API_EXECUTABLE` can point to a locally built API executable.
 
-The desktop reads the local PostgreSQL connection string from Windows Credential Manager and passes it to the API process at startup. The setup helper creates a dedicated `fdora_app` role and `fdora` database on an existing local PostgreSQL service. PostgreSQL itself is not installed automatically yet. See [docs/postgresql-setup.md](docs/postgresql-setup.md) and [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md).
+The desktop reads the local PostgreSQL connection string from Windows Credential Manager and passes it to the API process at startup. The setup helper creates a dedicated `fdora_app` role and a new `fdora` database on an existing local PostgreSQL service. It stops if the target database or role already exists, and it refuses to guess when multiple PostgreSQL services are installed. PostgreSQL itself is not installed automatically yet. See [docs/postgresql-setup.md](docs/postgresql-setup.md) and [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md).
 
 ## Main workflows planned
 
