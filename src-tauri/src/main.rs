@@ -15,6 +15,12 @@ use tauri::{Manager, Runtime};
 struct ApiProcess(Mutex<Option<Child>>);
 #[cfg(windows)]
 fn read_database_url() -> Option<String> {
+    if let Ok(value) = env::var("DATABASE_URL") {
+        if !value.trim().is_empty() {
+            return Some(value);
+        }
+    }
+
     use keyring::Entry;
     match Entry::new("F DORA", "postgresql-connection")
         .and_then(|entry| entry.get_password())
