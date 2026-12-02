@@ -29,6 +29,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "resources": {
+      "../services/api/target/release/fdora-api.exe": "fdora-api.exe"
+    },
     "shortDescription": "Restaurant billing and management system",
     "category": "Business"
   }
