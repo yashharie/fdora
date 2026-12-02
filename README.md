@@ -109,9 +109,11 @@ fdora/
 | Desktop application scaffold | Initial shell created; build not yet verified |
 | Rust API | Health checks and initial read-only category, product and table endpoints added; not yet tested |
 | PostgreSQL schema and migrations | Initial schema and migration added; review and integration tests pending |
-| Catalog API | Initial read-only endpoints added; management operations pending |\n| POS and order workflows | Not started |
+| Catalog API | Initial read-only endpoints added; management operations pending |
+| POS and order workflows | Not started |
 | Printing | Not started |
-| Reports and email delivery | Not started |\n| API contract documentation | Initial endpoints documented |
+| Reports and email delivery | Not started |
+| API contract documentation | Initial endpoints documented |
 | Windows installer | Not started |
 | Automated and on-device testing | Not started |
 
