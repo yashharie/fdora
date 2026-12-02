@@ -1,2 +1,120 @@
-# fdora
-F DORA Restaurant Billing and Management System – An offline-first POS application for managing restaurant billing, dine-in and takeaway orders, table management, kitchen tickets, expenses, daily sales, and financial reports.
+# F DORA — Restaurant Billing & Management System
+
+An offline-first Windows point-of-sale (POS) application for restaurant operations. F DORA is designed to launch on one computer and support future waiter tablets over the restaurant's local network.
+
+> **Project status:** Repository initialization and implementation planning. The features below describe the agreed scope; they are not yet claims of completed functionality.
+
+## Goals
+
+- Simple dine-in and takeaway billing.
+- Table, order and kitchen-ticket management.
+- Customer receipts, payments and bill history.
+- Product and category management (no ingredient-level inventory).
+- Expense recording, cash closing and financial reports.
+- Daily PDF/Excel reports with configurable email delivery.
+- Offline operation for core POS workflows.
+- Backups, audit history, error logging and recovery.
+- A guided Windows installer.
+- Future waiter-tablet ordering over the local network.
+
+## Planned technology
+
+| Layer | Technology |
+| --- | --- |
+| Desktop shell | Tauri 2 |
+| Frontend | React, TypeScript, Vite |
+| Backend/API | Rust |
+| Database | PostgreSQL |
+| Communication | Local HTTP/REST API |
+| Printing | Windows printer integration and ESC/POS where supported |
+| Reports | PDF and Excel |
+| Distribution | Windows installer |
+
+PostgreSQL will run locally for the initial single-computer deployment. The API and database will be structured so additional devices can connect over the restaurant LAN later. Internet access is not required for local billing or LAN ordering.
+
+## Planned modules
+
+1. Dashboard
+2. POS — dine-in and takeaway
+3. Table management
+4. Orders and kitchen tickets
+5. Products and categories
+6. Bills, payments, history, cancellations and reprints
+7. Expenses
+8. Cash closing
+9. Daily, monthly and custom financial reports
+10. Scheduled email notifications
+11. User roles and permissions
+12. Settings, backups and diagnostics
+
+## Main workflows
+
+### Dine-in
+1. Cashier opens a table and adds items.
+2. Cashier prints a kitchen ticket.
+3. Additional items can be added later; each additional ticket contains only newly added items.
+4. The table remains occupied until full payment is completed.
+5. Cashier records payment, prints the receipt and the table becomes available.
+
+### Takeaway
+1. Cashier creates a takeaway order; customer name and phone are optional.
+2. Cashier prints the kitchen ticket.
+3. Cashier records payment and prints the customer receipt.
+
+### Future waiter tablets
+Waiters can select a table, create or update its order, and submit it over the local network. In the planned initial workflow, the cashier remains responsible for billing and payment.
+
+## Offline and connectivity behavior
+
+- Billing, order entry, printing and local reports are intended to work without internet.
+- Email delivery requires internet. Failed or offline sends will be queued for retry.
+- Waiter tablets require the host computer to be running and the restaurant LAN to be available.
+- Sending scheduled emails while the desktop window is closed requires a Windows background component or scheduled task. If the PC is powered off at the scheduled time, delivery can resume only after it starts again.
+
+## Installation target
+
+The intended customer experience is one guided Windows installer. It will install/configure F DORA and its required local components, including PostgreSQL, without requiring the customer to install programming languages or development tools. A printer driver may still be needed depending on the printer model.
+
+## Development principles
+
+- Use focused commits with conventional messages: `feat:`, `fix:`, `docs:`, `test:`, `chore:`.
+- Keep business rules and validation in the backend.
+- Use versioned database migrations.
+- Save transactions before printing; support safe reprints.
+- Preserve historical item prices when product prices change.
+- Audit sensitive actions such as voids, refunds, discounts and cash variances.
+- Never commit credentials or secrets.
+- Test on the target Windows machine and actual receipt printer before release.
+
+## Planned repository structure
+
+```text
+fdora/
+├── apps/
+│   └── desktop/       # Tauri + React desktop application
+├── services/
+│   └── api/           # Rust API and business logic
+├── database/
+│   └── migrations/    # PostgreSQL schema migrations
+├── docs/              # Architecture and operations documentation
+└── README.md
+```
+
+## Development status
+
+| Area | Status |
+| --- | --- |
+| Requirements and initial architecture | Planned |
+| Repository documentation | In progress |
+| Desktop application scaffold | Not started |
+| Rust API | Not started |
+| PostgreSQL schema and migrations | Not started |
+| POS and order workflows | Not started |
+| Printing | Not started |
+| Reports and email delivery | Not started |
+| Windows installer | Not started |
+| Automated and on-device testing | Not started |
+
+## License
+
+No license has been selected. All rights remain with the repository owner unless a license is added.
