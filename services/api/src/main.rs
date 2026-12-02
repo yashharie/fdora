@@ -17,6 +17,8 @@ use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use uuid::Uuid;
 
+mod email;
+
 #[derive(Clone)]
 struct AppState {
     db: PgPool,
@@ -473,8 +475,7 @@ async fn login(
 async fn authenticated_user(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<AuthUser, StatusCode> {
-    let header = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()).ok_or(StatusCode::UNAUTHORIZED)?;
+) -> Result<AuthUser, StatusCode> {    let header = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()).ok_or(StatusCode::UNAUTHORIZED)?;
     let token = header.strip_prefix("Bearer ").ok_or(StatusCode::UNAUTHORIZED)?;
     if token.is_empty() { return Err(StatusCode::UNAUTHORIZED); }
     let token_hash = hash_secret(token);
@@ -491,6 +492,15 @@ async fn authenticated_user(
         StatusCode::INTERNAL_SERVER_ERROR
     })?
     .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+async fn me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<LoginUser>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
+    Ok(Json(LoginUser { id: user.id, display_name: user.display_name, username: user.username, role: user.role }))
 }
 
 async fn change_password(
@@ -1877,6 +1887,18 @@ async fn reports(
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     if !dates_are_valid { return Err(StatusCode::BAD_REQUEST); }
 
+    let payload = report_payload(&state.db, from, to).await?;
+    Ok(Json(payload))
+}
+
+/// Shared report builder: used by the /api/v1/reports endpoint and by the
+/// scheduled daily-report email worker (services/api/src/email.rs).
+pub(crate) async fn report_payload(
+    db: &PgPool,
+    from: &str,
+    to: &str,
+) -> Result<serde_json::Value, StatusCode> {
+
     let summary = sqlx::query_scalar::<_, serde_json::Value>(
         "WITH paid AS (
             SELECT b.id, b.total_amount, o.type::text AS order_type, p.method::text AS method
@@ -1900,7 +1922,7 @@ async fn reports(
                 (COALESCE((SELECT SUM(total_amount) FROM paid), 0) - (SELECT total FROM expense_totals))::numeric(14,2)::text
         )",
     )
-    .bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+    .bind(from).bind(to).fetch_one(db).await.map_err(|error| {
         tracing::error!(?error, "failed to calculate report summary");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -1917,7 +1939,7 @@ async fn reports(
               AND (p.paid_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
             GROUP BY day
         ) daily_sales",
-    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+    ).bind(from).bind(to).fetch_one(db).await.map_err(|error| {
         tracing::error!(?error, "failed to calculate daily sales report");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -1933,7 +1955,7 @@ async fn reports(
               AND (p.paid_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
             GROUP BY p.method
         ) methods",
-    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+    ).bind(from).bind(to).fetch_one(db).await.map_err(|error| {
         tracing::error!(?error, "failed to calculate payment breakdown");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -1949,7 +1971,7 @@ async fn reports(
               AND (p.paid_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
             GROUP BY o.type
         ) services",
-    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+    ).bind(from).bind(to).fetch_one(db).await.map_err(|error| {
         tracing::error!(?error, "failed to calculate service breakdown");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -1965,7 +1987,7 @@ async fn reports(
               AND (recorded_at AT TIME ZONE 'Asia/Colombo')::date BETWEEN $1::date AND $2::date
             GROUP BY category
         ) categories",
-    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+    ).bind(from).bind(to).fetch_one(db).await.map_err(|error| {
         tracing::error!(?error, "failed to calculate expense breakdown");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -1994,12 +2016,12 @@ async fn reports(
         ) ORDER BY cs.business_date DESC), '[]'::jsonb)
         FROM cash_sessions cs
         WHERE cs.business_date BETWEEN $1::date AND $2::date",
-    ).bind(from).bind(to).fetch_one(&state.db).await.map_err(|error| {
+    ).bind(from).bind(to).fetch_one(db).await.map_err(|error| {
         tracing::error!(?error, "failed to load cash closing history");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    Ok(Json(serde_json::json!({
+    Ok(serde_json::json!({
         "from": from,
         "to": to,
         "timezone": "Asia/Colombo",
@@ -2010,7 +2032,7 @@ async fn reports(
         "expense_breakdown": expense_breakdown,
         "cash_sessions": cash_sessions,
         "profit_note": "Sales less recorded expenses is an operating estimate, not net profit. Ingredient costs, payroll and other unrecorded costs are not included."
-    })))
+    }))
 }
 
 fn valid_cash_amount(value: &str) -> bool {
@@ -2515,9 +2537,50 @@ struct CashSessionResponse {
     closed_at: Option<String>,
 }
 
+async fn connect_database() -> anyhow::Result<PgPool> {
+    let database_url = env::var("DATABASE_URL")
+        .expect("DATABASE_URL must be configured before starting F DORA API");
+    let db = PgPoolOptions::new()
+        .max_connections(10)
+        .min_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(&database_url)
+        .await?;
+    Ok(db)
+}
+
+fn print_json(value: &impl serde::Serialize) {
+    println!("{}", serde_json::to_string(value).unwrap_or_else(|_| "{}".into()));
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
+
+    let first_argument = env::args().nth(1);
+    match first_argument.as_deref() {
+        // Single-pass delivery mode used by the Windows scheduled task, so
+        // daily reports still go out while the desktop window is closed.
+        Some("--email-worker") => {
+            let db = connect_database().await?;
+            sqlx::migrate!("./migrations").run(&db).await?;
+            match email::run_pass(&db).await {
+                Ok(summary) => { print_json(&summary); return Ok(()); }
+                Err(error) => { print_json(&serde_json::json!({"error": format!("{error:#}")})); return Err(error); }
+            }
+        }
+        // Verifies the saved SMTP configuration by sending a short test
+        // message, then exits. Used by the settings screen.
+        Some("--test-smtp") => {
+            let db = connect_database().await?;
+            match email::test_smtp(&db).await {
+                Ok(message) => { print_json(&serde_json::json!({"ok": true, "message": message})); return Ok(()); }
+                Err(error) => { print_json(&serde_json::json!({"ok": false, "error": format!("{error:#}")})); std::process::exit(1); }
+            }
+        }
+        _ => {}
+    }
+
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "fdora_api=info,tower_http=info".into()))
         .with(tracing_subscriber::fmt::layer())
@@ -2533,6 +2596,12 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     sqlx::migrate!("./migrations").run(&db).await?;
 
+    // Deliver due daily-report emails while the desktop app is open. The
+    // Windows scheduled task uses `fdora-api.exe --email-worker` for
+    // delivery while the app is closed; both paths share the same
+    // lease-protected queue.
+    tokio::spawn(email::run_scheduler(db.clone()));
+
     let state = AppState { db };
     let app = Router::new()
         .route("/health/live", get(live))
@@ -2542,6 +2611,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/change-password", post(change_password))
         .route("/api/v1/auth/recover", post(recover_password))
+        .route("/api/v1/auth/me", get(me))
         .route("/api/v1/categories", get(list_categories).post(create_category))
         .route("/api/v1/products", get(list_products).post(create_product))
         .route("/api/v1/products/:product_id", patch(update_product))

@@ -12,6 +12,8 @@ type AuthResult = { access_token: string; must_change_password: boolean; user: A
 type SetupCredentials = { username: string; temporary_password: string; recovery_key: string; recovery_email: string; message: string; warning: string };
 const API_BASE = "http://127.0.0.1:8787";
 
+const tauriCore = () => (window as unknown as { __TAURI__?: { core?: { invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T> } } }).__TAURI__?.core;
+
 async function apiRequest<T>(path: string, body?: unknown, token?: string, method?: "POST" | "PATCH"): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: method ?? (body === undefined ? "GET" : "POST"),
@@ -71,6 +73,9 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: 
     if (newPassword.length < 12) throw new Error("Use at least 12 characters for your new password.");
     if (newPassword !== confirmPassword) throw new Error("The new passwords do not match.");
     await apiRequest<{ message: string }>("/api/v1/auth/change-password", { current_password: login.password, new_password: newPassword }, pendingToken);
+    // All sessions are revoked server-side after a password change, so any
+    // securely stored token is now invalid.
+    void tauriCore()?.invoke("clear_auth_token").catch(() => {});
     setLogin(value => ({ ...value, password: newPassword }));
     setNewPassword(""); setConfirmPassword(""); setPendingToken(""); setScreen("login");
     setError("Password changed. Please sign in again with your new password.");
@@ -80,6 +85,7 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: 
     if (newPassword.length < 12) throw new Error("Use at least 12 characters for your new password.");
     if (newPassword !== confirmPassword) throw new Error("The new passwords do not match.");
     await apiRequest<{ message: string }>("/api/v1/auth/recover", { username: recovery.username, recovery_key: recovery.recovery_key, new_password: newPassword });
+    void tauriCore()?.invoke("clear_auth_token").catch(() => {});
     setLogin({ username: recovery.username, password: "" }); setNewPassword(""); setConfirmPassword(""); setScreen("login");
     setError("Password reset successfully. Sign in with your new password.");
   }
@@ -994,6 +1000,7 @@ function SettingsWorkspace({token}:{token:string}) {
   const [savingEmail,setSavingEmail]=useState(false);
   const [smtpPassword,setSmtpPassword]=useState("");
   const [savingSmtpPassword,setSavingSmtpPassword]=useState(false);
+  const [testingSmtp,setTestingSmtp]=useState(false);
   const moneySize=(bytes:number)=>bytes<1024*1024?(bytes/1024).toFixed(1)+" KB":(bytes/1024/1024).toFixed(2)+" MB";
   useEffect(()=>{
     let active=true;
@@ -1020,7 +1027,7 @@ function SettingsWorkspace({token}:{token:string}) {
     event.preventDefault();setSavingEmail(true);setError("");setMessage("");
     try{
       const saved=await apiRequest<EmailDeliverySettings>("/api/v1/settings/email-delivery",emailSettings,token,"PATCH");
-      setEmailSettings(saved);setMessage("SMTP connection details and daily schedule saved. Connection testing and background delivery are not active yet.");
+      setEmailSettings(saved);setMessage("SMTP connection details and daily schedule saved. Use “Send test email” to verify delivery.");
     }catch(e){setError(e instanceof Error?e.message:"Could not save daily email settings.");}
     finally{setSavingEmail(false);}
   }
@@ -1028,12 +1035,27 @@ function SettingsWorkspace({token}:{token:string}) {
     if(!smtpPassword){setError("Enter the SMTP password first.");return;}
     setSavingSmtpPassword(true);setError("");setMessage("");
     try{
-      const tauri=(window as unknown as {__TAURI__?:{core?:{invoke:<T>(command:string,args?:Record<string,unknown>)=>Promise<T>}}}).__TAURI__;
-      if(!tauri?.core?.invoke)throw new Error("Secure credential storage is available only in the installed F DORA desktop app.");
-      await tauri.core.invoke("save_smtp_credential",{password:smtpPassword});
+      const invoke=tauriCore()?.invoke;
+      if(!invoke)throw new Error("Secure credential storage is available only in the installed F DORA desktop app.");
+      await invoke("save_smtp_credential",{password:smtpPassword});
       setSmtpPassword("");setMessage("SMTP password saved securely in Windows Credential Manager. It was not sent to the API or database.");
     }catch(e){setError(e instanceof Error?e.message:"Could not save the SMTP password.");}
     finally{setSavingSmtpPassword(false);}
+  }
+  async function testSmtp(){
+    setTestingSmtp(true);setError("");setMessage("");
+    try{
+      const invoke=tauriCore()?.invoke;
+      if(!invoke)throw new Error("SMTP testing is available only in the installed F DORA desktop app.");
+      const output=await invoke<string>("test_smtp_connection");
+      try{const parsed=JSON.parse(output) as {ok?:boolean;message?:string;error?:string};
+        if(parsed.ok){setMessage(parsed.message||"Test email sent successfully.");}else{setError(parsed.error||"The test email could not be sent.");}
+      }catch{setMessage("Test email sent successfully.");}
+    }catch(e){
+      const raw=e instanceof Error?e.message:String(e);
+      try{const parsed=JSON.parse(raw) as {ok?:boolean;error?:string};setError(parsed.error||"The test email could not be sent.");}
+      catch{setError(raw||"The test email could not be sent.");}
+    }finally{setTestingSmtp(false);}
   }
   async function createBackup(){
     setBackingUp(true);setError("");setMessage("");setConfirmBackup(false);
@@ -1074,7 +1096,11 @@ function SettingsWorkspace({token}:{token:string}) {
         <label className="settings-wide">SMTP password<input type="password" value={smtpPassword} onChange={e=>setSmtpPassword(e.target.value)} autoComplete="new-password" maxLength={4096} placeholder="Enter mailbox or app password"/></label>
         <div className="settings-form-actions"><small>Password is sent only to the desktop's secure credential command and saved for the current Windows user.</small><button type="button" className="primary-button" disabled={savingSmtpPassword||!smtpPassword} onClick={saveSmtpPassword}>{savingSmtpPassword?"Saving securely…":"Save SMTP password securely"}</button></div>
       </div>
-      <div className="backup-warning"><b>Email delivery is not yet live</b><p>These are connection details only. The SMTP password can be saved separately in Windows Credential Manager for the current Windows user. Connection testing, PDF/XLSX attachments and the Windows background delivery worker are not active yet. Do not rely on this setting to send reports.</p></div>
+      <div className="settings-form-actions" style={{justifyContent:"flex-start"}}>
+        <button type="button" className="staff-quiet-button" disabled={testingSmtp} onClick={testSmtp}>{testingSmtp?"Sending test email…":"Send test email"}</button>
+        <small>Sends a short test message using the saved SMTP settings and password.</small>
+      </div>
+      <div className="backup-warning"><b>Email delivery is live</b><p>Daily reports are queued in the database and delivered to the configured recipient with an Excel workbook and, when Windows fonts are available, a PDF summary. Reports send while the app is open; to also deliver when the window is closed, register the background delivery task once by running <code>scripts/register-email-task.ps1</code> from an installed copy of the app. If the PC is powered off at the scheduled time, delivery resumes after it starts again.</p></div>
       <div className="panel-heading"><div><h3>Recent delivery history</h3><p>Latest 50 queued report jobs.</p></div></div>
       {emailJobs.length===0?<div className="staff-empty">No report delivery jobs yet.</div>:<div className="staff-table-wrap"><table className="staff-table"><thead><tr><th>Business date</th><th>Recipient</th><th>Status</th><th>Attempts</th><th>Last error</th></tr></thead><tbody>{emailJobs.map(job=><tr key={job.id}><td>{job.business_date}</td><td>{job.recipient_email}</td><td><span className="role-pill">{job.status}</span></td><td>{job.attempt_count}</td><td>{job.last_error||"—"}</td></tr>)}</tbody></table></div>}
     </section>
@@ -1158,9 +1184,38 @@ function Dashboard({token,role,onNavigate}:{token:string;role:string;onNavigate:
 
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
+  const [restoring, setRestoring] = useState(true);
   const [active, setActive] = useState<Section>("Dashboard");
 
-  if (!auth) return <AuthGate onAuthenticated={(token, user) => setAuth({ token, user })} />;
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await tauriCore()?.invoke<string>("read_auth_token");
+        if (token) {
+          const user = await apiRequest<AuthUser>("/api/v1/auth/me", undefined, token);
+          if (!cancelled) setAuth({ token, user });
+        }
+      } catch { /* no saved session, or it is no longer valid */ }
+      finally { if (!cancelled) setRestoring(false); }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleAuthenticated = (token: string, user: AuthUser) => {
+    setAuth({ token, user });
+    // Persist the session token in Windows Credential Manager (OS-protected
+    // storage) so the session survives restarts of the app and the PC.
+    void tauriCore()?.invoke("save_auth_token", { token }).catch(() => {});
+  };
+
+  const signOut = () => {
+    setAuth(null);
+    void tauriCore()?.invoke("clear_auth_token").catch(() => {});
+  };
+
+  if (restoring) return <div className="auth-screen"><section className="auth-card"><div className="auth-brand"><span className="auth-brand-icon"><ChefHat size={27} /></span><div><b>F DORA</b><small>RESTAURANT POS</small></div></div><div className="auth-message">Restoring your saved session…</div></section></div>;
+  if (!auth) return <AuthGate onAuthenticated={handleAuthenticated} />;
 
   let sectionContent: ReactNode;
   switch (active) {
@@ -1219,7 +1274,7 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="connection"><span className="connection-dot" /><div><b>Signed in</b><small>{auth.user.role} access</small></div></div>
-          <button className="profile" onClick={() => setAuth(null)} title="Sign out"><div className="avatar">{auth.user.display_name.slice(0, 2).toUpperCase()}</div><div><b>{auth.user.display_name}</b><small>{auth.user.role} account</small></div><ChevronDown size={16} /></button>
+          <button className="profile" onClick={signOut} title="Sign out"><div className="avatar">{auth.user.display_name.slice(0, 2).toUpperCase()}</div><div><b>{auth.user.display_name}</b><small>{auth.user.role} account</small></div><ChevronDown size={16} /></button>
         </div>
       </aside>
 

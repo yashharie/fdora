@@ -14,19 +14,18 @@ Migration `0008_email_delivery_queue.sql` adds:
 
 The queue stores delivery metadata only. It does not store SMTP passwords or other mail credentials.
 
-## Important current status
+## Current status — delivery implemented
 
-The database now stores SMTP connection metadata (host, port, username, sender address and TLS mode), and the Owner Settings screen can edit those values. It does not store or accept an SMTP password. Scheduled job creation, secure password setup in Windows Credential Manager, SMTP connection testing, a Windows background delivery worker, attachment generation and retry execution are not yet operational. The Settings screen explicitly warns that delivery is not live.
+Scheduled daily report email delivery is implemented and operational:
 
-## Required next implementation steps
+- SMTP password storage in Windows Credential Manager (per Windows user), set from the Settings screen; never stored in PostgreSQL or sent to the API's HTTP surface.
+- An authenticated **Send test email** action on the Settings screen, run through the bundled API's `--test-smtp` mode.
+- Idempotent daily job creation using the Colombo business date, with catch-up for a missed send time (if the local time is before today's send time, the target is the previous business date).
+- Job claiming with `FOR UPDATE SKIP LOCKED` and a 15-minute processing lease; stale `processing` jobs are automatically returned to `pending`.
+- Native XLSX workbook generation (Summary, Daily Sales, Payments, Service, Expenses and Cash Closing sheets) and a PDF summary generated from the Windows font library when available.
+- Delivery with bounded exponential backoff (2–32 minutes per attempt, up to 6 attempts, then dormant for 30 days) and a redacted `last_error` that never contains the SMTP password.
+- Two delivery entry points sharing the same queue: an in-process scheduler in the API (runs while the desktop is open) and `fdora-api.exe --email-worker` single-pass mode. The desktop's `--run-email-worker` CLI reads both credentials from Windows Credential Manager and runs the worker, and `scripts/register-email-task.ps1` registers the "F DORA Email Delivery" scheduled task (every 15 minutes) so reports also send while the window is closed.
 
-1. Store SMTP credentials in Windows Credential Manager (not PostgreSQL, logs, or plain-text config files), with a safe setup flow.
-2. Add an authenticated SMTP connection test and clear configuration status.
-3. Add a Windows background worker or Scheduled Task that can run independently of the F DORA window.
-4. Generate a daily report job idempotently using the Colombo business date.
-5. Claim jobs with row locking and a lease; recover stale processing jobs after worker interruption.
-6. Generate and send PDF and native XLSX report attachments.
-7. Retry transient SMTP/network failures with bounded exponential backoff and retain a safe, redacted error.
-8. Test app-closed, internet-disconnected, PC-restart, duplicate scheduler invocation and SMTP outage scenarios.
+Remaining verification before live use: run the scheduled task on the target machine, confirm a real delivery to the configured mailbox, and exercise the app-closed and offline-resume scenarios.
 
 If the computer is powered off at the scheduled time, the worker can only send the queued report after Windows starts again and network access is available.

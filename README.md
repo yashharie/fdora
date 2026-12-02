@@ -11,7 +11,7 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 - Cash billing with a bill preview, full-payment validation, change calculation and itemized receipt.
 - Product and category management (no ingredient-level inventory).
 - Expense recording, cash closing and financial reports.
-- Date-filtered sales and expense reports with CSV, native `.xlsx` workbook export and print-to-PDF; scheduled email delivery is not yet implemented.
+- Date-filtered sales and expense reports with CSV, native `.xlsx` workbook export, print-to-PDF, and scheduled daily email delivery with XLSX/PDF attachments (real-mailbox verification on the target machine pending).
 - Offline operation for core POS workflows.
 - Owner-triggered PostgreSQL backups with SHA-256 sidecars, checksum-aware archive verification, guarded restore script, audit history and recovery guidance.
 - A guided Windows installer.
@@ -40,7 +40,7 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 - Passwords are hashed with Argon2id; bearer sessions and recovery keys are stored as hashes.
 - Repeated failed login attempts trigger a temporary account lockout.
 - Owner-only staff administration supports Cashier/Waiter creation, editing, disable/reactivate, password reset and audit history.
-- Email-based recovery and OS-protected access-token storage are not implemented yet.
+- Email-based account recovery is not implemented yet; the offline recovery key is the recovery path. OS-protected access-token storage is implemented via Windows Credential Manager.
 
 ## Desktop API lifecycle
 
@@ -96,6 +96,8 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 
 The latest report-export change adds a native Excel workbook with separate Summary, Daily Sales, Payments, Service, Expenses and Cash Closing sheets. A stray text artifact in the export button row was fixed; the frontend build, Rust API check, Windows desktop compile check and PostgreSQL migration check all pass in CI (run for commit `c7626cc`).
 
+The scheduled daily-report email delivery and OS-protected token storage work has since been implemented (see docs/daily-report-email.md); its CI verification is the run for the commit that introduced it.
+
 | Area | Status |
 | --- | --- |
 | Requirements and initial architecture | Documented |
@@ -107,9 +109,9 @@ The latest report-export change adds a native Excel workbook with separate Summa
 | Expense management | Category setup, cash/card/bank/other expense recording, optional receipt reference, date/search history and Owner-only reason-based cancellation with audit trail implemented; cash expenses are attached to the active register |
 | Cash register and daily closing | Opening float, session-linked cash sales and cash expenses, expected cash, actual count, variance, one session per Sri Lanka business date and audit trail implemented; migration CI passed, physical drawer testing pending |
 | Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
-| Reports and analytics | Date-filtered paid sales, daily totals, payment/service breakdowns, active expense categories, cash-session closing history, CSV, native `.xlsx` workbook export and print-to-PDF implemented; scheduled email delivery pending |
+| Reports and analytics | Date-filtered paid sales, daily totals, payment/service breakdowns, active expense categories, cash-session closing history, CSV, native `.xlsx` workbook export and print-to-PDF implemented; scheduled email delivery implemented (queue, SMTP worker, attachments, retries, background task), live mailbox verification pending |
 | Settings and backup | Owner-managed restaurant profile used on printed receipts, on-demand PostgreSQL custom-format backup with archive verification, owner-only diagnostics and guarded restore script with pre-restore safety backup implemented; actual Windows backup/restore drill pending |
-| OS-protected token storage | Not started |
+| OS-protected token storage | Implemented: the login session token is saved in Windows Credential Manager, restored on app start and cleared on sign-out and password change |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
 | Guided PostgreSQL installation | Not started; EDB installer integration and secure unattended setup are being evaluated |
 | Windows installer validation | Build pipeline and icon generation added; Windows compile CI is being rechecked |
