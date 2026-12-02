@@ -1516,6 +1516,11 @@ struct EmailDeliverySettings {
     recipient_email: String,
     send_time: String,
     timezone_name: String,
+    smtp_host: String,
+    smtp_port: i32,
+    smtp_username: String,
+    sender_email: String,
+    smtp_security: String,
     updated_at: String,
 }
 
@@ -1524,6 +1529,11 @@ struct UpdateEmailDeliverySettings {
     enabled: bool,
     recipient_email: String,
     send_time: String,
+    smtp_host: String,
+    smtp_port: i32,
+    smtp_username: String,
+    sender_email: String,
+    smtp_security: String,
 }
 
 #[derive(Serialize, FromRow)]
@@ -1546,7 +1556,8 @@ async fn get_email_delivery_settings(
     require_owner(&state, &headers).await?;
     let settings = sqlx::query_as::<_, EmailDeliverySettings>(
         "SELECT enabled, recipient_email, to_char(send_time, 'HH24:MI') AS send_time,
-                timezone_name, updated_at::text AS updated_at
+                timezone_name, smtp_host, smtp_port, smtp_username, sender_email,
+                smtp_security, updated_at::text AS updated_at
          FROM email_delivery_settings WHERE singleton_id = 1"
     ).fetch_one(&state.db).await.map_err(|error| {
         tracing::error!(?error, "failed to load email delivery settings");
@@ -1576,11 +1587,29 @@ async fn update_email_delivery_settings(
         })
         && time[0..2].parse::<u8>().map(|h| h < 24).unwrap_or(false)
         && time[3..5].parse::<u8>().map(|m| m < 60).unwrap_or(false);
+    let smtp_host = request.smtp_host.trim().to_lowercase();
+    let smtp_username = request.smtp_username.trim();
+    let sender_email = request.sender_email.trim().to_lowercase();
+    let smtp_security = request.smtp_security.trim().to_lowercase();
+    let smtp_configured = !smtp_host.is_empty() || !smtp_username.is_empty() || !sender_email.is_empty();
+    let valid_sender = sender_email.len() <= 254 && sender_email.contains('@')
+        && !sender_email.chars().any(char::is_whitespace)
+        && sender_email.rsplit_once('@').map(|(local, domain)| !local.is_empty()
+            && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')).unwrap_or(false);
     if request.enabled && (!valid_email || !valid_time) {
         return Err(StatusCode::BAD_REQUEST);
     }
     if !request.enabled && (!recipient.is_empty() && !valid_email || !valid_time) {
         return Err(StatusCode::BAD_REQUEST);
+    }
+    if smtp_configured && (smtp_host.len() > 253 || smtp_username.len() > 254
+        || !valid_sender || !(1..=65535).contains(&request.smtp_port)
+        || !matches!(smtp_security.as_str(), "starttls" | "tls")
+        || smtp_host.contains('/') || smtp_host.contains('@') || smtp_host.chars().any(char::is_whitespace)) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if request.enabled && !smtp_configured {
+        return Err(StatusCode::PRECONDITION_FAILED);
     }
     let mut tx = state.db.begin().await.map_err(|error| {
         tracing::error!(?error, "failed to begin email settings update");
@@ -1589,11 +1618,15 @@ async fn update_email_delivery_settings(
     let settings = sqlx::query_as::<_, EmailDeliverySettings>(
         "UPDATE email_delivery_settings
          SET enabled=$1, recipient_email=$2, send_time=$3::time,
-             updated_by=$4, updated_at=NOW()
+             smtp_host=$4, smtp_port=$5, smtp_username=$6, sender_email=$7,
+             smtp_security=$8, updated_by=$9, updated_at=NOW()
          WHERE singleton_id=1
          RETURNING enabled, recipient_email, to_char(send_time, 'HH24:MI') AS send_time,
-                   timezone_name, updated_at::text AS updated_at"
-    ).bind(request.enabled).bind(&recipient).bind(time).bind(owner.id)
+                   timezone_name, smtp_host, smtp_port, smtp_username, sender_email,
+                   smtp_security, updated_at::text AS updated_at"
+    ).bind(request.enabled).bind(&recipient).bind(time)
+      .bind(&smtp_host).bind(request.smtp_port).bind(&smtp_username)
+      .bind(&sender_email).bind(&smtp_security).bind(owner.id)
       .fetch_one(&mut *tx).await.map_err(|error| {
         tracing::error!(?error, "failed to update email delivery settings");
         StatusCode::INTERNAL_SERVER_ERROR
@@ -1605,6 +1638,11 @@ async fn update_email_delivery_settings(
         "enabled": request.enabled,
         "recipient_email": recipient,
         "send_time": time,
+        "smtp_host": smtp_host,
+        "smtp_port": request.smtp_port,
+        "smtp_username": smtp_username,
+        "sender_email": sender_email,
+        "smtp_security": smtp_security,
         "timezone": "Asia/Colombo"
     })).execute(&mut *tx).await.map_err(|error| {
         tracing::error!(?error, "failed to audit email delivery settings");
