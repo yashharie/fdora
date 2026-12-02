@@ -1585,7 +1585,7 @@ fn perform_database_backup() -> Result<BackupCreated,StatusCode>{
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     let epoch=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.as_secs();
-    let filename=format!("fdora-backup-{epoch}.dump");
+    let filename=format!("fdora-backup-{epoch}-{}.dump",random_secret(6));
     let path=backup_dir.join(&filename);
     let result=std::process::Command::new(pg_dump)
         .arg("--format=custom").arg("--no-owner").arg("--no-acl")
@@ -1602,7 +1602,7 @@ fn perform_database_backup() -> Result<BackupCreated,StatusCode>{
         tracing::error!(stderr=%String::from_utf8_lossy(&result.stderr),"pg_dump failed");
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    let pg_restore=find_postgres_tool("pg_restore").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let pg_restore=match find_postgres_tool("pg_restore"){Some(path)=>path,None=>{let _=std::fs::remove_file(&path);return Err(StatusCode::SERVICE_UNAVAILABLE);}};
     let verification=std::process::Command::new(pg_restore).arg("--list").arg(&path).output()
         .map_err(|error|{
             tracing::error!(?error,"could not verify PostgreSQL backup archive");
