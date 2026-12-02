@@ -85,3 +85,43 @@ Product prices are serialized as decimal strings. Table occupancy is true while 
 - Login attempts are temporarily locked for 15 minutes after five consecutive failures. Email verification delivery, recovery-key rotation, logout, and role-based authorization still need to be completed before production/LAN deployment.
 - First-run initialization is intended to be called only by the local installer/desktop setup flow. A production installer should ensure the API is not remotely reachable during bootstrap.
 - These endpoints have not yet been compiled or integration-tested against a running PostgreSQL instance.
+
+
+## Owner administration and usage tracking
+
+These endpoints require a valid bearer token belonging to the Owner. They reject sessions that have not completed the mandatory first-login password change.
+
+### `GET /api/v1/admin/overview`
+
+Returns staff-account totals by status and role, plus this installation's anonymous identifier and registry state. Example:
+
+```json
+{
+  "total_users": 4,
+  "active_users": 4,
+  "disabled_users": 0,
+  "owner_count": 1,
+  "cashier_count": 2,
+  "waiter_count": 1,
+  "installation_id": "00000000-0000-0000-0000-000000000000",
+  "registry_enabled": false,
+  "registered_at": null
+}
+```
+
+The values above are illustrative, not live data. The API returns the UUID generated for the current installation.
+
+### `GET /api/v1/admin/users`
+
+Returns staff accounts with role, active status, account creation time and most recent successful login time. Password hashes, recovery keys and session tokens are never returned.
+
+### Restaurant installation counting
+
+Migration `0003_usage_tracking.sql` creates one stable anonymous installation UUID per local database. Registry sharing is disabled by default. A central registry service is still required to count installations across different restaurants; it has not been deployed or connected yet. Until that exists and the Owner explicitly enables registration, F DORA does not transmit the installation ID or staff information outside the restaurant computer.
+
+## Tracking limitations
+
+- Staff totals and last-login timestamps are local database information.
+- Owner-only overview and staff-list API endpoints are implemented; staff account creation, editing, disabling and the dashboard UI are still pending.
+- Global restaurant-installation totals are not available until the separate central registry service is implemented and deployed.
+- The new migration and API changes have not yet been run against PostgreSQL or compiled/tested.
