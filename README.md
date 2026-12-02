@@ -7,7 +7,7 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 ## Goals
 
 - Simple dine-in and takeaway billing.
-- Table, order and kitchen-ticket management.
+- Table, active-order and kitchen-ticket management.
 - Customer receipts, payments and bill history.
 - Product and category management (no ingredient-level inventory).
 - Expense recording, cash closing and financial reports.
