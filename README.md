@@ -102,7 +102,7 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
 | PostgreSQL schema | Migrations added and applied successfully in the PostgreSQL 17 CI integration job |
 | POS and order workflows | Initial dine-in/takeaway ordering, table management and additional kitchen tickets implemented; end-to-end testing pending |
-| Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure and itemized receipt preview implemented; hardware printing/reprints pending |
+| Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
 | Reports and email delivery | Not started |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
