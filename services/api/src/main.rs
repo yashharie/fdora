@@ -1344,6 +1344,11 @@ struct PaymentResponse {
     amount_received: String,
     change_given: String,
     payment_method: &'static str,
+    restaurant_name: String,
+    restaurant_address: String,
+    restaurant_phone: String,
+    restaurant_email: String,
+    receipt_footer: String,
     items: Vec<BillLineResponse>,
     message: &'static str,
 }
@@ -1883,6 +1888,12 @@ async fn pay_order_cash(
             "amount_received": received, "change_given": change, "method": "cash"
         })).execute(&mut *tx).await
         .map_err(|error| { tracing::error!(?error, "failed to audit payment"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let receipt_profile=sqlx::query_as::<_,RestaurantSettings>(
+        "SELECT restaurant_name,address,phone,email,receipt_footer,updated_at::text AS updated_at FROM restaurant_settings WHERE singleton_id=1"
+    ).fetch_one(&mut *tx).await.map_err(|error|{
+        tracing::error!(?error,"failed to load receipt branding before payment commit");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
     tx.commit().await.map_err(|error| {
         tracing::error!(?error, "failed to commit payment");
         StatusCode::INTERNAL_SERVER_ERROR
@@ -1890,7 +1901,10 @@ async fn pay_order_cash(
     Ok((StatusCode::CREATED, Json(PaymentResponse {
         bill_id, bill_number, order_id, order_number: order.0, subtotal: totals.0.clone(),
         total_amount: totals.0, amount_received: received.to_string(), change_given: change,
-        payment_method: "cash", items: receipt_items, message: "Payment recorded and order closed. The dining table is now available.",
+        payment_method: "cash", restaurant_name:receipt_profile.restaurant_name,
+        restaurant_address:receipt_profile.address,restaurant_phone:receipt_profile.phone,
+        restaurant_email:receipt_profile.email,receipt_footer:receipt_profile.receipt_footer,
+        items: receipt_items, message: "Payment recorded and order closed. The dining table is now available.",
     })))
 }
 
