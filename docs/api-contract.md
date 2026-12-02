@@ -82,6 +82,6 @@ Product prices are serialized as decimal strings. Table occupancy is true while 
 - Keep the API bound to `127.0.0.1`; do not expose it to the LAN yet.
 - Passwords use Argon2id hashing; session and recovery tokens are stored as SHA-256 hashes.
 - Access tokens are bearer credentials. The desktop client must keep them in OS-protected storage and must never log them.
-- Add login throttling/lockout, email verification delivery, recovery-key rotation, logout, and role-based authorization before production/LAN deployment.
+- Login attempts are temporarily locked for 15 minutes after five consecutive failures. Email verification delivery, recovery-key rotation, logout, and role-based authorization still need to be completed before production/LAN deployment.
 - First-run initialization is intended to be called only by the local installer/desktop setup flow. A production installer should ensure the API is not remotely reachable during bootstrap.
 - These endpoints have not yet been compiled or integration-tested against a running PostgreSQL instance.
