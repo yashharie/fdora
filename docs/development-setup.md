@@ -55,3 +55,19 @@ The catalog endpoints are currently read-only and unauthenticated. Do not change
 ## Current limitations
 
 The current desktop UI is an early dashboard shell. POS transactions, login, printer integration, background email scheduling, installer-managed PostgreSQL setup and waiter-tablet access are not implemented yet. Do not use this preview for live restaurant transactions.
+
+## API smoke test
+
+After PostgreSQL is running and the API has started, open a second PowerShell window at the repository root and run:
+
+```powershell
+.\scripts\smoke-test-api.ps1
+```
+
+To test a different local API URL:
+
+```powershell
+.\scripts\smoke-test-api.ps1 -BaseUrl "http://127.0.0.1:8787"
+```
+
+The script checks API liveness, database readiness, and the response shape of the category, product and table endpoints. It does not insert or modify restaurant data.
