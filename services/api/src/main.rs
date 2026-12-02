@@ -43,6 +43,16 @@ struct UpdateRestaurantSettings {
 }
 
 #[derive(Serialize)]
+struct SystemDiagnostics {
+    database_name: String,
+    server_version: String,
+    schema_version: i64,
+    api_host: String,
+    pg_dump_available: bool,
+    pg_restore_available: bool,
+}
+
+#[derive(Serialize)]
 struct BackupCreated {
     filename: String,
     path: String,
@@ -1575,6 +1585,26 @@ fn find_postgres_tool(name:&str)->Option<std::path::PathBuf>{
     None
 }
 
+async fn system_diagnostics(
+    State(state):State<AppState>,
+    headers:HeaderMap,
+)->Result<Json<SystemDiagnostics>,StatusCode>{
+    require_owner(&state,&headers).await?;
+    let (database_name,server_version,schema_version)=sqlx::query_as::<_,(String,String,i64)>(
+        "SELECT current_database(),current_setting('server_version'),
+         COALESCE((SELECT MAX(version) FROM _sqlx_migrations),0)::bigint"
+    ).fetch_one(&state.db).await.map_err(|error|{
+        tracing::error!(?error,"failed to collect database diagnostics");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(SystemDiagnostics{
+        database_name,server_version,schema_version,
+        api_host:env::var("FDORA_API_HOST").unwrap_or_else(|_|"127.0.0.1".to_string()),
+        pg_dump_available:find_postgres_tool("pg_dump").is_some(),
+        pg_restore_available:find_postgres_tool("pg_restore").is_some(),
+    }))
+}
+
 fn perform_database_backup() -> Result<BackupCreated,StatusCode>{
     let pg_dump=find_postgres_tool("pg_dump").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let (username,password,host,port,database)=database_connection_parts()?;
@@ -2337,6 +2367,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/cash-sessions/:session_id/close", post(close_cash_session))
         .route("/api/v1/settings/restaurant", get(get_restaurant_settings).patch(update_restaurant_settings))
         .route("/api/v1/admin/backups", post(create_database_backup))
+        .route("/api/v1/admin/diagnostics", get(system_diagnostics))
         .route("/api/v1/reports", get(reports))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
