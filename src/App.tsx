@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList, ReceiptText,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
-  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users
+  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users, Download, Printer, CalendarDays
 } from "lucide-react";
 
 
@@ -814,6 +814,126 @@ function CashClosing({ token }: { token: string }) {
   </div>;
 }
 
+
+type ReportData = {
+  from: string; to: string; timezone: string;
+  summary: { sales: string; bill_count: number; average_bill: string; expenses: string; sales_less_expenses: string };
+  daily: { date: string; sales: string; bills: number }[];
+  payment_breakdown: { method: string; amount: string; transactions: number }[];
+  service_breakdown: { service: string; amount: string; bills: number }[];
+  expense_breakdown: { category: string; amount: string; records: number }[];
+  cash_sessions: { business_date: string; opening_cash: string; cash_sales: string; cash_expenses: string; expected_closing_cash: string | null; actual_closing_cash: string | null; variance: string | null; closed_at: string | null }[];
+  profit_note: string;
+};
+
+function Reports({ token }: { token: string }) {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Colombo" });
+  const [from,setFrom]=useState(today);
+  const [to,setTo]=useState(today);
+  const [data,setData]=useState<ReportData|null>(null);
+  const [loading,setLoading]=useState(false);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const money=(value:string|number)=>Number(value||0).toLocaleString("en-LK",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const dateLabel=(value:string)=>new Date(value+"T00:00:00").toLocaleDateString("en-LK",{day:"2-digit",month:"short",year:"numeric"});
+
+  async function loadReport(start=from,end=to) {
+    if(!start||!end||start>end){setError("Choose a valid date range. The start date must not be after the end date.");return;}
+    setLoading(true);setError("");setNotice("");
+    try {
+      const result=await apiRequest<ReportData>("/api/v1/reports?from="+encodeURIComponent(start)+"&to="+encodeURIComponent(end),undefined,token);
+      setData(result);
+    } catch(e) {setError(e instanceof Error?e.message:"Unable to load reports.");}
+    finally {setLoading(false);}
+  }
+  useEffect(()=>{void loadReport(today,today);},[token]);
+
+  function setPeriod(period:"today"|"week"|"month") {
+    const d=new Date(today+"T00:00:00");
+    if(period==="week") {const day=(d.getDay()+6)%7;d.setDate(d.getDate()-day);}
+    if(period==="month") d.setDate(1);
+    const start=d.toLocaleDateString("en-CA");
+    setFrom(start);setTo(today);void loadReport(start,today);
+  }
+
+  function exportCsv() {
+    if(!data)return;
+    const rows:string[][]=[
+      ["F DORA - Restaurant Report"],["From",data.from],["To",data.to],["Timezone",data.timezone],[],
+      ["SUMMARY"],["Metric","Value"],["Sales (LKR)",data.summary.sales],["Paid bills",String(data.summary.bill_count)],["Average bill (LKR)",data.summary.average_bill],["Recorded expenses (LKR)",data.summary.expenses],["Sales less expenses (LKR)",data.summary.sales_less_expenses],[],
+      ["DAILY SALES"],["Date","Sales (LKR)","Bills"],...data.daily.map(x=>[x.date,x.sales,String(x.bills)]),[],
+      ["PAYMENT BREAKDOWN"],["Method","Amount (LKR)","Transactions"],...data.payment_breakdown.map(x=>[x.method,x.amount,String(x.transactions)]),[],
+      ["SERVICE BREAKDOWN"],["Service","Amount (LKR)","Bills"],...data.service_breakdown.map(x=>[x.service,x.amount,String(x.bills)]),[],
+      ["EXPENSE BREAKDOWN"],["Category","Amount (LKR)","Records"],...data.expense_breakdown.map(x=>[x.category,x.amount,String(x.records)]),[],
+      ["CASH CLOSING HISTORY"],["Business date","Opening","Cash sales","Cash expenses","Expected","Actual","Variance","Closed at"],
+      ...data.cash_sessions.map(x=>[x.business_date,x.opening_cash,x.cash_sales,x.cash_expenses,x.expected_closing_cash||"",x.actual_closing_cash||"",x.variance||"",x.closed_at||""]),[],
+      ["Note",data.profit_note]
+    ];
+    const csv=rows.map(row=>row.map(value=>'"'+String(value??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");
+    const blob=new Blob(["\uFEFF",csv],{type:"text/csv;charset=utf-8"});
+    const url=URL.createObjectURL(blob);const link=document.createElement("a");
+    link.href=url;link.download="fdora-report-"+data.from+"-to-"+data.to+".csv";link.click();URL.revokeObjectURL(url);
+    setNotice("Excel-compatible CSV report exported.");
+  }
+
+  const maxDaily=Math.max(1,...(data?.daily.map(x=>Number(x.sales))||[]));
+  return <div className="reports-workspace">
+    <section className="panel reports-filter">
+      <div className="reports-heading"><div><h2>Financial reports</h2><p>Sales, payment methods, expenses and cash register performance.</p></div><CalendarDays size={22}/></div>
+      <div className="reports-periods">
+        <button type="button" onClick={()=>setPeriod("today")}>Today</button>
+        <button type="button" onClick={()=>setPeriod("week")}>This week</button>
+        <button type="button" onClick={()=>setPeriod("month")}>This month</button>
+      </div>
+      <form className="reports-date-form" onSubmit={e=>{e.preventDefault();void loadReport();}}>
+        <label>From date<input type="date" value={from} max={today} onChange={e=>setFrom(e.target.value)}/></label>
+        <label>To date<input type="date" value={to} min={from} max={today} onChange={e=>setTo(e.target.value)}/></label>
+        <button className="primary-button" disabled={loading}>{loading?"Loading…":"Apply filters"}</button>
+      </form>
+      <div className="reports-export-actions">
+        <button className="staff-quiet-button" onClick={exportCsv} disabled={!data}><Download size={14}/> Export for Excel (CSV)</button>
+        <button className="staff-quiet-button" onClick={()=>window.print()} disabled={!data}><Printer size={14}/> Print / Save PDF</button>
+      </div>
+      <small className="bill-footnote">All reporting dates use Sri Lanka time (Asia/Colombo).</small>
+    </section>
+    {error&&<div className="staff-alert error">{error}</div>}
+    {notice&&<div className="staff-alert success">{notice}</div>}
+    {!data&&!loading?<section className="panel staff-empty">Select a date range to view reports.</section>:null}
+    {data&&<>
+      <div className="reports-range-label">REPORT PERIOD · {dateLabel(data.from)} — {dateLabel(data.to)}</div>
+      <section className="reports-kpis">
+        <article><span>Total paid sales</span><b>Rs. {money(data.summary.sales)}</b><small>{data.summary.bill_count} paid bills</small></article>
+        <article><span>Average bill value</span><b>Rs. {money(data.summary.average_bill)}</b><small>Per paid bill</small></article>
+        <article><span>Recorded expenses</span><b>Rs. {money(data.summary.expenses)}</b><small>Active expense records</small></article>
+        <article className="reports-balance"><span>Sales less expenses</span><b>Rs. {money(data.summary.sales_less_expenses)}</b><small>Operating estimate only</small></article>
+      </section>
+      <div className="reports-two-column">
+        <section className="panel reports-panel">
+          <div className="panel-heading"><div><h2>Daily sales</h2><p>Paid bill totals by Sri Lankan business date</p></div></div>
+          {data.daily.length===0?<div className="staff-empty">No paid sales in this period.</div>:<div className="reports-bars">{data.daily.map(day=><div className="reports-bar-row" key={day.date}><span>{dateLabel(day.date)}</span><div><i style={{width:Math.max(2,Number(day.sales)/maxDaily*100)+"%"}}/></div><b>Rs. {money(day.sales)}</b><small>{day.bills} bills</small></div>)}</div>}
+        </section>
+        <section className="panel reports-panel">
+          <div className="panel-heading"><div><h2>Payment methods</h2><p>Collected payments by method</p></div></div>
+          {data.payment_breakdown.length===0?<div className="staff-empty">No payment records.</div>:<div className="reports-breakdown">{data.payment_breakdown.map(x=><div key={x.method}><span>{x.method.replace("_"," ")}</span><b>Rs. {money(x.amount)}</b><small>{x.transactions} transactions</small></div>)}</div>}
+        </section>
+        <section className="panel reports-panel">
+          <div className="panel-heading"><div><h2>Dine-in vs takeaway</h2><p>Sales split by service type</p></div></div>
+          {data.service_breakdown.length===0?<div className="staff-empty">No service sales.</div>:<div className="reports-breakdown">{data.service_breakdown.map(x=><div key={x.service}><span>{x.service.replace("_"," ")}</span><b>Rs. {money(x.amount)}</b><small>{x.bills} bills</small></div>)}</div>}
+        </section>
+        <section className="panel reports-panel">
+          <div className="panel-heading"><div><h2>Expenses by category</h2><p>Cancelled expenses are excluded</p></div></div>
+          {data.expense_breakdown.length===0?<div className="staff-empty">No active expenses.</div>:<div className="reports-breakdown">{data.expense_breakdown.map(x=><div key={x.category}><span>{x.category}</span><b>Rs. {money(x.amount)}</b><small>{x.records} records</small></div>)}</div>}
+        </section>
+      </div>
+      <section className="panel reports-panel reports-cash-panel">
+        <div className="panel-heading"><div><h2>Cash closing history</h2><p>Daily drawer reconciliation and variance</p></div></div>
+        {data.cash_sessions.length===0?<div className="staff-empty">No cash register sessions in this period.</div>:<div className="bill-history-table-wrap"><table className="bill-history-table reports-cash-table"><thead><tr><th>BUSINESS DATE</th><th>OPENING</th><th>CASH SALES</th><th>CASH EXPENSES</th><th>EXPECTED</th><th>ACTUAL</th><th>VARIANCE</th><th>STATUS</th></tr></thead><tbody>{data.cash_sessions.map((x,i)=><tr key={x.business_date+"-"+i}><td><b>{x.business_date}</b></td><td>Rs. {money(x.opening_cash)}</td><td>Rs. {money(x.cash_sales)}</td><td>Rs. {money(x.cash_expenses)}</td><td>Rs. {money(x.expected_closing_cash||"0")}</td><td>{x.actual_closing_cash===null?"—":"Rs. "+money(x.actual_closing_cash)}</td><td><strong className={Number(x.variance||0)<0?"cash-negative":"cash-positive"}>{x.variance===null?"—":"Rs. "+money(x.variance)}</strong></td><td>{x.closed_at?"Closed":"Open"}</td></tr>)}</tbody></table></div>}
+      </section>
+      <p className="reports-disclaimer">{data.profit_note}</p>
+    </>}
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -859,7 +979,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Cash Closing" ? <CashClosing token={auth.token} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Cash Closing" ? <CashClosing token={auth.token} /> : active === "Reports" ? <Reports token={auth.token} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
