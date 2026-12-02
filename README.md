@@ -2,7 +2,7 @@
 
 An offline-first Windows point-of-sale (POS) application for restaurant operations. F DORA is designed to launch on one computer and support future waiter tablets over the restaurant's local network.
 
-> **Project status:** Early development. Authentication and Owner staff administration are implemented in the API and desktop UI. POS, database installation, printing and end-to-end validation are still in progress. This is not ready for live restaurant use.
+> **Project status:** Development preview. Core POS, billing, staff, expenses, cash closing, reports, restaurant settings and manual database backup/recovery workflows are implemented. Hardware, full restore drills, Windows installer and end-to-end validation remain pending. Do not use for live service until those checks are completed.
 
 ## Goals
 
@@ -13,7 +13,7 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 - Expense recording, cash closing and financial reports.
 - Daily PDF/Excel reports with configurable email delivery.
 - Offline operation for core POS workflows.
-- Backups, audit history, error logging and recovery.
+- Owner-triggered PostgreSQL backups, archive verification, guarded restore script, audit history and recovery guidance.
 - A guided Windows installer.
 - Future waiter-tablet ordering over the restaurant LAN.
 
@@ -46,7 +46,7 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 
 The Tauri shell now has a managed API process lifecycle. In release builds it looks for the bundled `fdora-api.exe`, starts it on loopback, waits for the database readiness endpoint, and stops the child process when the desktop exits. For development, `FDORA_API_EXECUTABLE` can point to a locally built API executable.
 
-The desktop reads the local PostgreSQL connection string from Windows Credential Manager and passes it to the API process at startup. The setup helper creates a dedicated `fdora_app` role and a new `fdora` database on an existing local PostgreSQL service. It stops if the target database or role already exists, and it refuses to guess when multiple PostgreSQL services are installed. PostgreSQL itself is not installed automatically yet. See [docs/postgresql-setup.md](docs/postgresql-setup.md) and [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md).
+The desktop reads the local PostgreSQL connection string from Windows Credential Manager and passes it to the API process at startup. Owner-triggered database backups use the running API connection and write custom-format archives to `Documents/F DORA Backups`. The setup helper creates a dedicated `fdora_app` role and a new `fdora` database on an existing local PostgreSQL service. It stops if the target database or role already exists, and it refuses to guess when multiple PostgreSQL services are installed. PostgreSQL itself is not installed automatically yet. See [docs/postgresql-setup.md](docs/postgresql-setup.md) and [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md).
 
 ## Main workflows planned
 
@@ -61,7 +61,7 @@ The desktop reads the local PostgreSQL connection string from Windows Credential
 9. Daily, monthly and custom financial reports
 10. Scheduled email notifications
 11. User roles and permissions
-12. Settings, backups and diagnostics
+12. Restaurant profile settings, database backups and recovery
 
 ## Offline behavior
 
@@ -106,6 +106,7 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Cash register and daily closing | Opening float, session-linked cash sales and cash expenses, expected cash, actual count, variance, one session per Sri Lanka business date and audit trail implemented; migration CI passed, physical drawer testing pending |
 | Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
 | Reports and analytics | Date-filtered paid sales, daily totals, payment/service breakdowns, active expense categories, cash-session closing history, Excel-compatible CSV and print-to-PDF implemented; native `.xlsx` generation and scheduled email delivery pending |
+| Settings and backup | Owner-managed restaurant profile, on-demand PostgreSQL custom-format backup to Documents, archive verification script and guarded restore script with pre-restore safety backup implemented; actual Windows backup/restore drill pending |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
 | Guided PostgreSQL installation | Not started; EDB installer integration and secure unattended setup are being evaluated |
