@@ -160,12 +160,32 @@ fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child
     Ok(Some(child))
 }
 
+#[tauri::command]
+fn save_smtp_credential(password: String) -> Result<(), String> {
+    if password.trim().is_empty() || password.len() > 4096 {
+        return Err("Enter a valid SMTP password.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        keyring::Entry::new("F DORA", "smtp-password")
+            .and_then(|entry| entry.set_password(&password))
+            .map_err(|_| "Windows Credential Manager could not save the SMTP password.".to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = password;
+        Err("SMTP credential storage is supported only in the Windows desktop app.".to_string())
+    }
+}
+
 fn main() {
     if handle_credential_setup_command() {
         return;
     }
 
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![save_smtp_credential])
         .setup(|app| {
             let api_process = match start_local_api(app.handle()) {
                 Ok(child) => child,
