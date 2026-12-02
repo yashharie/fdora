@@ -1601,6 +1601,17 @@ async fn create_database_backup(
         tracing::error!(stderr=%String::from_utf8_lossy(&result.stderr),"pg_dump failed");
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
+    let pg_restore=find_postgres_tool("pg_restore").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let verification=std::process::Command::new(pg_restore).arg("--list").arg(&path).output()
+        .map_err(|error|{
+            tracing::error!(?error,"could not verify PostgreSQL backup archive");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
+    if !verification.status.success() {
+        let _=std::fs::remove_file(&path);
+        tracing::error!(stderr=%String::from_utf8_lossy(&verification.stderr),"new PostgreSQL backup failed archive verification");
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let metadata=std::fs::metadata(&path).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     if metadata.len()==0 {let _=std::fs::remove_file(&path);return Err(StatusCode::INTERNAL_SERVER_ERROR);}
     Ok(Json(BackupCreated{filename,path:path.to_string_lossy().into_owned(),size_bytes:metadata.len(),created_at_epoch:epoch}))
