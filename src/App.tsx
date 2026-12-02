@@ -1,8 +1,8 @@
 import { useState } from "react";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList,
-  Clock3, Coffee, CreditCard, LayoutDashboard, LogOut, Package,
-  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Users, Wallet
+  Clock3, Coffee, CreditCard, LayoutDashboard, Package,
+  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet
 } from "lucide-react";
 
 type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Settings";
