@@ -105,10 +105,10 @@ fdora/
 | Area | Status |
 | --- | --- |
 | Requirements and initial architecture | Planned |
-| Repository documentation | In progress |
-| Desktop application scaffold | Not started |
-| Rust API | Not started |
-| PostgreSQL schema and migrations | Not started |
+| Repository documentation | Started |
+| Desktop application scaffold | Initial shell created; build not yet verified |
+| Rust API | Initial Axum service and health checks added; business endpoints pending |
+| PostgreSQL schema and migrations | Initial schema migration added; review and integration tests pending |
 | POS and order workflows | Not started |
 | Printing | Not started |
 | Reports and email delivery | Not started |
