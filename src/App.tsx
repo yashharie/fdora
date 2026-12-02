@@ -955,6 +955,8 @@ function SettingsWorkspace({token}:{token:string}) {
   const [emailSettings,setEmailSettings]=useState<EmailDeliverySettings>({enabled:false,recipient_email:"",send_time:"20:00",timezone_name:"Asia/Colombo",smtp_host:"",smtp_port:587,smtp_username:"",sender_email:"",smtp_security:"starttls",updated_at:""});
   const [emailJobs,setEmailJobs]=useState<EmailDeliveryJob[]>([]);
   const [savingEmail,setSavingEmail]=useState(false);
+  const [smtpPassword,setSmtpPassword]=useState("");
+  const [savingSmtpPassword,setSavingSmtpPassword]=useState(false);
   const moneySize=(bytes:number)=>bytes<1024*1024?(bytes/1024).toFixed(1)+" KB":(bytes/1024/1024).toFixed(2)+" MB";
   useEffect(()=>{
     let active=true;
@@ -984,6 +986,17 @@ function SettingsWorkspace({token}:{token:string}) {
       setEmailSettings(saved);setMessage("SMTP connection details and daily schedule saved. SMTP password storage, connection testing and background delivery are still being implemented.");
     }catch(e){setError(e instanceof Error?e.message:"Could not save daily email settings.");}
     finally{setSavingEmail(false);}
+  }
+  async function saveSmtpPassword(){
+    if(!smtpPassword){setError("Enter the SMTP password first.");return;}
+    setSavingSmtpPassword(true);setError("");setMessage("");
+    try{
+      const tauri=(window as unknown as {__TAURI__?:{core?:{invoke:<T>(command:string,args?:Record<string,unknown>)=>Promise<T>}}}).__TAURI__;
+      if(!tauri?.core?.invoke)throw new Error("Secure credential storage is available only in the installed F DORA desktop app.");
+      await tauri.core.invoke("save_smtp_credential",{password:smtpPassword});
+      setSmtpPassword("");setMessage("SMTP password saved securely in Windows Credential Manager. It was not sent to the API or database.");
+    }catch(e){setError(e instanceof Error?e.message:"Could not save the SMTP password.");}
+    finally{setSavingSmtpPassword(false);}
   }
   async function createBackup(){
     setBackingUp(true);setError("");setMessage("");setConfirmBackup(false);
@@ -1020,6 +1033,10 @@ function SettingsWorkspace({token}:{token:string}) {
         <label className="settings-check"><input type="checkbox" checked={emailSettings.enabled} onChange={e=>setEmailSettings({...emailSettings,enabled:e.target.checked})}/> Enable scheduled daily reports</label>
         <div className="settings-form-actions"><small>Schedule timezone: {emailSettings.timezone_name}. SMTP password is not stored in the database.</small><button className="primary-button" disabled={savingEmail}>{savingEmail?"Saving…":"Save email settings"}</button></div>
       </form>
+      <div className="settings-form" style={{marginTop:16}}>
+        <label className="settings-wide">SMTP password<input type="password" value={smtpPassword} onChange={e=>setSmtpPassword(e.target.value)} autoComplete="new-password" maxLength={4096} placeholder="Enter mailbox or app password"/></label>
+        <div className="settings-form-actions"><small>Password is sent only to the desktop's secure credential command and saved for the current Windows user.</small><button type="button" className="primary-button" disabled={savingSmtpPassword||!smtpPassword} onClick={saveSmtpPassword}>{savingSmtpPassword?"Saving securely…":"Save SMTP password securely"}</button></div>
+      </div>
       <div className="backup-warning"><b>Email delivery is not yet live</b><p>These are connection details only. Do not enter your SMTP password here. The password will be stored separately in Windows Credential Manager in the next setup step. Connection testing, PDF/XLSX attachments and the Windows background delivery worker are not active yet. Do not rely on this setting to send reports.</p></div>
       <div className="panel-heading"><div><h3>Recent delivery history</h3><p>Latest 50 queued report jobs.</p></div></div>
       {emailJobs.length===0?<div className="staff-empty">No report delivery jobs yet.</div>:<div className="staff-table-wrap"><table className="staff-table"><thead><tr><th>Business date</th><th>Recipient</th><th>Status</th><th>Attempts</th><th>Last error</th></tr></thead><tbody>{emailJobs.map(job=><tr key={job.id}><td>{job.business_date}</td><td>{job.recipient_email}</td><td><span className="role-pill">{job.status}</span></td><td>{job.attempt_count}</td><td>{job.last_error||"—"}</td></tr>)}</tbody></table></div>}
