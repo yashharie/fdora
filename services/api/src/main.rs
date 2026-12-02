@@ -1158,6 +1158,128 @@ async fn list_products(
     Ok(Json(rows))
 }
 
+
+#[derive(Deserialize)]
+struct CreateDiningTableRequest { table_number: String, capacity: i16 }
+#[derive(Deserialize)]
+struct UpdateDiningTableRequest { table_number: Option<String>, capacity: Option<i16>, is_active: Option<bool> }
+#[derive(Serialize, FromRow)]
+struct ManagedTableResponse { id: Uuid, table_number: String, capacity: i16, is_active: bool, is_occupied: bool }
+#[derive(Serialize, FromRow)]
+struct OrderListResponse {
+    id: Uuid, order_number: i64, order_type: String, table_number: Option<String>,
+    status: String, item_count: i64, subtotal: String, items_summary: Option<String>,
+    opened_at: String, opened_by: String, latest_ticket_number: Option<i64>,
+}
+#[derive(Deserialize)]
+struct AddOrderItemsRequest { items: Vec<CreateOrderItemRequest> }
+
+async fn list_managed_tables(State(state): State<AppState>, headers: HeaderMap)
+    -> Result<Json<Vec<ManagedTableResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
+    let rows = sqlx::query_as::<_, ManagedTableResponse>(
+        "SELECT t.id, t.table_number, t.capacity, t.is_active, EXISTS(SELECT 1 FROM orders o WHERE o.table_id=t.id AND o.status IN ('open','submitted','preparing','ready','served')) AS is_occupied FROM dining_tables t ORDER BY t.table_number")
+        .fetch_all(&state.db).await.map_err(|error| { tracing::error!(?error, "failed to list managed tables"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok(Json(rows))
+}
+
+async fn create_dining_table(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<CreateDiningTableRequest>)
+    -> Result<(StatusCode, Json<ManagedTableResponse>), StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let number = request.table_number.trim();
+    if number.is_empty() || number.len() > 20 || !(1..=100).contains(&request.capacity) { return Err(StatusCode::BAD_REQUEST); }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let row = sqlx::query_as::<_, ManagedTableResponse>(
+        "INSERT INTO dining_tables(table_number,capacity) VALUES($1,$2) RETURNING id,table_number,capacity,is_active,FALSE AS is_occupied")
+        .bind(number).bind(request.capacity).fetch_one(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to create dining table");
+            if error.to_string().to_lowercase().contains("unique") { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR }
+        })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'table.created','dining_table',$2,$3)")
+        .bind(owner.id).bind(row.id).bind(serde_json::json!({"table_number":row.table_number,"capacity":row.capacity}))
+        .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_dining_table(State(state): State<AppState>, headers: HeaderMap, Path(table_id): Path<Uuid>, Json(request): Json<UpdateDiningTableRequest>)
+    -> Result<Json<ManagedTableResponse>, StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    if request.table_number.as_ref().is_some_and(|n| n.trim().is_empty() || n.trim().len() > 20)
+        || request.capacity.is_some_and(|n| !(1..=100).contains(&n)) { return Err(StatusCode::BAD_REQUEST); }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let current = sqlx::query_as::<_, (bool,)>("SELECT is_occupied FROM (SELECT EXISTS(SELECT 1 FROM orders WHERE table_id=$1 AND status IN ('open','submitted','preparing','ready','served')) AS is_occupied) x")
+        .bind(table_id).fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+    if current.0 && request.is_active == Some(false) { return Err(StatusCode::CONFLICT); }
+    let row = sqlx::query_as::<_, ManagedTableResponse>(
+        "UPDATE dining_tables SET table_number=COALESCE($2,table_number), capacity=COALESCE($3,capacity), is_active=COALESCE($4,is_active) WHERE id=$1 RETURNING id,table_number,capacity,is_active,EXISTS(SELECT 1 FROM orders o WHERE o.table_id=dining_tables.id AND o.status IN ('open','submitted','preparing','ready','served')) AS is_occupied")
+        .bind(table_id).bind(request.table_number.as_deref().map(str::trim)).bind(request.capacity).bind(request.is_active)
+        .fetch_optional(&mut *tx).await.map_err(|error| { tracing::error!(?error,"failed to update table"); if error.to_string().to_lowercase().contains("unique") { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR } })?.ok_or(StatusCode::NOT_FOUND)?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'table.updated','dining_table',$2,$3)")
+        .bind(owner.id).bind(row.id).bind(serde_json::json!({"table_number":row.table_number,"capacity":row.capacity,"is_active":row.is_active}))
+        .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(row))
+}
+
+async fn list_orders(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<OrderListResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
+    let rows = sqlx::query_as::<_, OrderListResponse>(
+        "SELECT o.id,o.order_number,o.type::text AS order_type,t.table_number,o.status::text AS status,
+         COUNT(oi.id) FILTER (WHERE oi.is_voided=FALSE)::bigint AS item_count,
+         COALESCE(SUM(oi.quantity*oi.unit_price_snapshot) FILTER (WHERE oi.is_voided=FALSE),0)::numeric(12,2)::text AS subtotal,
+         STRING_AGG((oi.product_name_snapshot || ' × ' || oi.quantity::text), ', ' ORDER BY oi.added_at) FILTER (WHERE oi.is_voided=FALSE) AS items_summary,
+         o.opened_at::text AS opened_at,u.display_name AS opened_by,
+         (SELECT kt.ticket_number FROM kitchen_tickets kt WHERE kt.order_id=o.id ORDER BY kt.created_at DESC LIMIT 1) AS latest_ticket_number
+         FROM orders o LEFT JOIN dining_tables t ON t.id=o.table_id JOIN users u ON u.id=o.opened_by
+         LEFT JOIN order_items oi ON oi.order_id=o.id
+         WHERE o.status NOT IN ('completed','cancelled')
+         GROUP BY o.id,t.table_number,u.display_name ORDER BY o.opened_at DESC LIMIT 150")
+        .fetch_all(&state.db).await.map_err(|error| { tracing::error!(?error,"failed to list orders"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok(Json(rows))
+}
+
+async fn add_order_items(State(state): State<AppState>, headers: HeaderMap, Path(order_id): Path<Uuid>, Json(request): Json<AddOrderItemsRequest>)
+    -> Result<(StatusCode, Json<CreatedOrderResponse>), StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(),"owner"|"cashier"|"waiter") { return Err(StatusCode::FORBIDDEN); }
+    if request.items.is_empty() || request.items.len()>100 || request.items.iter().any(|i| !i.quantity.is_finite() || i.quantity<=0.0 || i.quantity>9999.0) { return Err(StatusCode::BAD_REQUEST); }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let order = sqlx::query_as::<_, (i64,String,Option<String>,String)>(
+        "SELECT o.order_number,o.type::text,t.table_number,o.status::text FROM orders o LEFT JOIN dining_tables t ON t.id=o.table_id WHERE o.id=$1 FOR UPDATE OF o")
+        .bind(order_id).fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+    if !matches!(order.3.as_str(),"open"|"submitted"|"preparing"|"ready"|"served") { return Err(StatusCode::CONFLICT); }
+    let mut new_items=Vec::new();
+    let mut added_total=0.0_f64;
+    for item in &request.items {
+        let product=sqlx::query_as::<_,(String,String,bool)>("SELECT name,current_price::text,is_available FROM products WHERE id=$1 AND is_active=TRUE FOR SHARE")
+            .bind(item.product_id).fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::BAD_REQUEST)?;
+        if !product.2 { return Err(StatusCode::CONFLICT); }
+        let price=product.1.parse::<f64>().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        added_total+=price*item.quantity;
+        if !added_total.is_finite() || added_total>99_999_999_999.0 { return Err(StatusCode::BAD_REQUEST); }
+        let item_id:Uuid=sqlx::query_scalar("INSERT INTO order_items(order_id,product_id,product_name_snapshot,unit_price_snapshot,quantity,special_instructions,added_by) VALUES($1,$2,$3,$4::numeric,$5::numeric,$6,$7) RETURNING id")
+            .bind(order_id).bind(item.product_id).bind(product.0).bind(product.1).bind(item.quantity.to_string()).bind(item.special_instructions.as_deref().map(str::trim)).bind(user.id)
+            .fetch_one(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        new_items.push((item_id,item.quantity));
+    }
+    let ticket: i64=sqlx::query_scalar("INSERT INTO kitchen_tickets(order_id,created_by,ticket_kind) VALUES($1,$2,'additional') RETURNING ticket_number")
+        .bind(order_id).bind(user.id).fetch_one(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    for (item_id,quantity) in &new_items {
+        sqlx::query("INSERT INTO kitchen_ticket_items(ticket_id,order_item_id,quantity) VALUES((SELECT id FROM kitchen_tickets WHERE ticket_number=$1),$2,$3::numeric)")
+            .bind(ticket).bind(item_id).bind(quantity.to_string()).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    let subtotal:String=sqlx::query_scalar("SELECT COALESCE(SUM(quantity*unit_price_snapshot),0)::numeric(12,2)::text FROM order_items WHERE order_id=$1 AND is_voided=FALSE")
+        .bind(order_id).fetch_one(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'order.items_added','order',$2,$3)")
+        .bind(user.id).bind(order_id).bind(serde_json::json!({"new_items":new_items.len(),"additional_ticket":ticket,"added_subtotal":format!("{added_total:.2}")}))
+        .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::CREATED,Json(CreatedOrderResponse{id:order_id,order_number:order.0,order_type:order.1,table_number:order.2,status:order.3,item_count:new_items.len(),subtotal,kitchen_ticket_number:ticket,message:"Additional items saved in a separate kitchen ticket."})))
+}
+
 async fn list_tables(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1210,7 +1332,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/categories", get(list_categories).post(create_category))
         .route("/api/v1/products", get(list_products).post(create_product))
         .route("/api/v1/products/:product_id", patch(update_product))
-        .route("/api/v1/tables", get(list_tables))
+        .route("/api/v1/tables", get(list_tables).post(create_dining_table))
+        .route("/api/v1/tables/manage", get(list_managed_tables))
+        .route("/api/v1/tables/:table_id", patch(update_dining_table))
+        .route("/api/v1/orders", get(list_orders).post(create_order))
+        .route("/api/v1/orders/:order_id/items", post(add_order_items))
         .route("/api/v1/orders", post(create_order))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
