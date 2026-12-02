@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
-  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users, Globe2, ShieldCheck
+  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users
 } from "lucide-react";
 
 
