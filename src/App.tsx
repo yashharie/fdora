@@ -407,6 +407,45 @@ function PointOfSale({ token }: { token: string }) {
   </div>;
 }
 
+
+type ManagedDiningTable = { id: string; table_number: string; capacity: number; is_active: boolean; is_occupied: boolean };
+function TableManagement({ token, role }: { token: string; role: string }) {
+  const [tables,setTables]=useState<ManagedDiningTable[]>([]);
+  const [number,setNumber]=useState(""); const [capacity,setCapacity]=useState("4");
+  const [loading,setLoading]=useState(true); const [busy,setBusy]=useState(false); const [error,setError]=useState(""); const [notice,setNotice]=useState("");
+  const owner=role==="owner";
+  async function refresh(){setLoading(true);setError("");try{setTables(await apiRequest<ManagedDiningTable[]>("/api/v1/tables/manage",undefined,token));}catch(e){setError(e instanceof Error?e.message:"Could not load tables.");}finally{setLoading(false);}}
+  useEffect(()=>{void refresh();},[token]);
+  async function create(event:FormEvent<HTMLFormElement>){event.preventDefault();setBusy(true);setError("");setNotice("");try{await apiRequest("/api/v1/tables",{table_number:number,capacity:Number(capacity)},token,"POST");setNumber("");setCapacity("4");setNotice("Dining table created.");await refresh();}catch(e){setError(e instanceof Error?e.message:"Could not create table.");}finally{setBusy(false);}}
+  async function update(table:ManagedDiningTable,patch:Partial<ManagedDiningTable>){setBusy(true);setError("");setNotice("");try{await apiRequest("/api/v1/tables/"+table.id,patch,token,"PATCH");setNotice("Table updated.");await refresh();}catch(e){setError(e instanceof Error?e.message:"Could not update table.");}finally{setBusy(false);}}
+  return <div className="panel table-management"><div className="panel-heading"><div><h2>Dining tables</h2><p>Manage seating and current table occupancy.</p></div><button className="text-button" onClick={()=>void refresh()}>Refresh ↻</button></div>
+    {error&&<div className="auth-alert">{error}</div>}{notice&&<div className="auth-alert success">{notice}</div>}
+    {owner&&<form className="table-create-form" onSubmit={create}><label>Table name / number<input value={number} onChange={e=>setNumber(e.target.value)} placeholder="e.g. Table 01" maxLength={20} required/></label><label>Seats<input type="number" min="1" max="100" value={capacity} onChange={e=>setCapacity(e.target.value)} required/></label><button className="primary-button" disabled={busy}>Add table</button></form>}
+    {loading?<p className="catalog-empty">Loading tables…</p>:<div className="managed-table-grid">{tables.map(t=><article className={"managed-table-card "+(!t.is_active?"inactive":"")} key={t.id}><div className="managed-table-top"><b>{t.table_number}</b><span className={t.is_occupied?"table-state occupied-state":t.is_active?"table-state free-state":"table-state inactive-state"}>{t.is_occupied?"Occupied":t.is_active?"Available":"Disabled"}</span></div><p>{t.capacity} seats</p>{owner&&<div className="managed-table-actions"><button disabled={busy||t.is_occupied} onClick={()=>void update(t,{is_active:!t.is_active})}>{t.is_active?"Disable":"Enable"}</button><button disabled={busy} onClick={()=>{const value=window.prompt("Enter a new table name or number",t.table_number);if(value?.trim())void update(t,{table_number:value.trim()});}}>Rename</button><button disabled={busy} onClick={()=>{const value=window.prompt("Enter seating capacity",String(t.capacity));if(value&&Number(value)>=1&&Number(value)<=100)void update(t,{capacity:Number(value)});}}>Edit seats</button></div>}</article>)}</div>}
+    {!loading&&tables.length===0&&<p className="catalog-empty">No dining tables configured. Add your first table above.</p>}
+  </div>;
+}
+
+type ActiveOrder = { id:string; order_number:number; order_type:string; table_number:string|null; status:string; item_count:number; subtotal:string; items_summary:string|null; opened_at:string; opened_by:string; latest_ticket_number:number|null };
+function OrderManagement({token}:{token:string}) {
+  const [orders,setOrders]=useState<ActiveOrder[]>([]);const [products,setProducts]=useState<CatalogProduct[]>([]);
+  const [selected,setSelected]=useState("");const [cart,setCart]=useState<Record<string,number>>({});
+  const [loading,setLoading]=useState(true);const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");
+  async function refresh(){setLoading(true);setError("");try{const [o,p]=await Promise.all([apiRequest<ActiveOrder[]>("/api/v1/orders",undefined,token),apiRequest<CatalogProduct[]>("/api/v1/products",undefined,token)]);setOrders(o);setProducts(p.filter(x=>x.is_available));if(selected&&!o.some(x=>x.id===selected))setSelected("");}catch(e){setError(e instanceof Error?e.message:"Could not load active orders.");}finally{setLoading(false);}}
+  useEffect(()=>{void refresh();},[token]);
+  const chosen=orders.find(o=>o.id===selected);const lines=products.filter(p=>(cart[p.id]||0)>0);
+  function quantity(id:string,n:number){setCart(v=>{const next={...v};const q=(next[id]||0)+n;if(q<=0)delete next[id];else next[id]=Math.min(99,q);return next;});}
+  async function addItems(){if(!selected||!lines.length)return;setBusy(true);setError("");setNotice("");try{const result=await apiRequest<CreatedPosOrder>("/api/v1/orders/"+selected+"/items",{items:lines.map(p=>({product_id:p.id,quantity:cart[p.id]}))},token,"POST");setNotice("Additional items added. Kitchen ticket #"+result.kitchen_ticket_number+" created with only the new items.");setCart({});await refresh();}catch(e){setError(e instanceof Error?e.message:"Could not add items to this order.");}finally{setBusy(false);}}
+  return <div className="order-management"><div className="panel"><div className="panel-heading"><div><h2>Active orders</h2><p>Open restaurant orders that have not been paid and closed.</p></div><button className="text-button" onClick={()=>void refresh()}>Refresh ↻</button></div>{error&&<div className="auth-alert">{error}</div>}{notice&&<div className="auth-alert success">{notice}</div>}
+    {loading?<p className="catalog-empty">Loading active orders…</p>:orders.length===0?<p className="catalog-empty">There are no active orders right now.</p>:<div className="active-order-list">{orders.map(o=><button key={o.id} className={"active-order-card "+(selected===o.id?"selected":"")} onClick={()=>setSelected(o.id)}><div><b>Order #{o.order_number}</b><span>{o.order_type==="dine_in"?(o.table_number||"Dine-in"):"Takeaway"} · {o.item_count} items</span><small>{o.items_summary||"No items"}</small></div><div><strong>Rs. {Number(o.subtotal).toLocaleString("en-LK",{minimumFractionDigits:2})}</strong><small>{o.status} · {o.opened_by}</small></div></button>)}</div>}
+  </div>
+  {chosen&&<div className="panel add-items-panel"><div className="panel-heading"><div><h2>Add items to order #{chosen.order_number}</h2><p>Only newly added items will be sent to the kitchen.</p></div><span className="period-tag">TICKET #{chosen.latest_ticket_number??"—"}</span></div>
+    <div className="add-items-product-list">{products.map(p=><div className="add-items-product" key={p.id}><div><b>{p.name}</b><small>Rs. {Number(p.current_price).toLocaleString("en-LK",{minimumFractionDigits:2})}</small></div><div className="pos-quantity"><button onClick={()=>quantity(p.id,-1)}>−</button><b>{cart[p.id]||0}</b><button onClick={()=>quantity(p.id,1)}>+</button></div></div>)}</div>
+    <button className="primary-button pos-submit" disabled={busy||!lines.length} onClick={()=>void addItems()}>{busy?"Adding items…":"Add items & create additional kitchen ticket"}</button>
+  </div>}
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -452,7 +491,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
