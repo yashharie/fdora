@@ -1855,14 +1855,23 @@ async fn cancel_expense(
     let reason = request.reason.trim();
     if reason.len() < 5 || reason.len() > 500 { return Err(StatusCode::BAD_REQUEST); }
     let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT status::text FROM expenses WHERE id=$1 FOR UPDATE",
+    let expense: Option<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT status::text,cash_session_id FROM expenses WHERE id=$1 FOR UPDATE",
     ).bind(expense_id).fetch_optional(&mut *tx).await.map_err(|error| {
         tracing::error!(?error, "failed to lock expense for cancellation");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-    let status = status.ok_or(StatusCode::NOT_FOUND)?;
+    let (status, cash_session_id) = expense.ok_or(StatusCode::NOT_FOUND)?;
     if status != "active" { return Err(StatusCode::CONFLICT); }
+    if let Some(session_id) = cash_session_id {
+        let session_closed: bool = sqlx::query_scalar(
+            "SELECT closed_at IS NOT NULL FROM cash_sessions WHERE id=$1 FOR UPDATE",
+        ).bind(session_id).fetch_one(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to check cash session before expense cancellation");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        if session_closed { return Err(StatusCode::CONFLICT); }
+    }
     sqlx::query("UPDATE expenses SET status='cancelled',cancelled_by=$1,cancelled_at=NOW(),cancellation_reason=$2 WHERE id=$3")
         .bind(owner.id).bind(reason).bind(expense_id).execute(&mut *tx).await.map_err(|error| {
             tracing::error!(?error, "failed to cancel expense");
