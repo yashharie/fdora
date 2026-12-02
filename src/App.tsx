@@ -937,6 +937,7 @@ function Reports({ token }: { token: string }) {
 
 type RestaurantProfile = {restaurant_name:string;address:string;phone:string;email:string;receipt_footer:string;updated_at:string};
 type BackupResult = {filename:string;path:string;size_bytes:number;created_at_epoch:number};
+type SystemDiagnostics = {database_name:string;server_version:string;schema_version:number;api_host:string;pg_dump_available:boolean;pg_restore_available:boolean};
 
 function SettingsWorkspace({token}:{token:string}) {
   const [profile,setProfile]=useState<RestaurantProfile>({restaurant_name:"F DORA Restaurant",address:"",phone:"",email:"",receipt_footer:"Thank you for dining with us!",updated_at:""});
@@ -946,13 +947,16 @@ function SettingsWorkspace({token}:{token:string}) {
   const [error,setError]=useState("");
   const [message,setMessage]=useState("");
   const [backup,setBackup]=useState<BackupResult|null>(null);
+  const [diagnostics,setDiagnostics]=useState<SystemDiagnostics|null>(null);
   const [confirmBackup,setConfirmBackup]=useState(false);
   const moneySize=(bytes:number)=>bytes<1024*1024?(bytes/1024).toFixed(1)+" KB":(bytes/1024/1024).toFixed(2)+" MB";
   useEffect(()=>{
     let active=true;
-    apiRequest<RestaurantProfile>("/api/v1/settings/restaurant",undefined,token)
-      .then(value=>{if(active)setProfile(value);})
-      .catch(e=>{if(active)setError(e instanceof Error?e.message:"Could not load settings.");})
+    Promise.all([
+      apiRequest<RestaurantProfile>("/api/v1/settings/restaurant",undefined,token),
+      apiRequest<SystemDiagnostics>("/api/v1/admin/diagnostics",undefined,token)
+    ]).then(([value,health])=>{if(active){setProfile(value);setDiagnostics(health);}})
+      .catch(e=>{if(active)setError(e instanceof Error?e.message:"Could not load settings or diagnostics.");})
       .finally(()=>{if(active)setLoading(false);});
     return ()=>{active=false;};
   },[token]);
@@ -986,6 +990,17 @@ function SettingsWorkspace({token}:{token:string}) {
         <label className="settings-wide">Receipt footer<textarea maxLength={300} rows={2} value={profile.receipt_footer} onChange={e=>setProfile({...profile,receipt_footer:e.target.value})} placeholder="Thank you for dining with us!"/></label>
         <div className="settings-form-actions"><small>Last updated: {profile.updated_at?new Date(profile.updated_at).toLocaleString("en-LK"):"Not yet updated"}</small><button className="primary-button" disabled={saving}>{saving?"Saving…":"Save restaurant profile"}</button></div>
       </form>}
+    </section>
+    <section className="panel settings-panel">
+      <div className="panel-heading"><div><h2>System diagnostics</h2><p>Local database and backup-tool availability.</p></div><Activity size={20}/></div>
+      {!diagnostics?<div className="staff-empty">Diagnostics are unavailable until the database connection is healthy.</div>:<div className="backup-info-grid">
+        <div><b>Database connection</b><span className="diagnostic-good">Connected · {diagnostics.database_name}</span></div>
+        <div><b>PostgreSQL version</b><span>{diagnostics.server_version}</span></div>
+        <div><b>Database schema</b><span>Migration version {diagnostics.schema_version}</span></div>
+        <div><b>API binding</b><span>{diagnostics.api_host}</span></div>
+        <div><b>Backup utility</b><span className={diagnostics.pg_dump_available?"diagnostic-good":"diagnostic-bad"}>{diagnostics.pg_dump_available?"pg_dump available":"pg_dump not found"}</span></div>
+        <div><b>Restore verifier</b><span className={diagnostics.pg_restore_available?"diagnostic-good":"diagnostic-bad"}>{diagnostics.pg_restore_available?"pg_restore available":"pg_restore not found"}</span></div>
+      </div>}
     </section>
     <section className="panel settings-panel">
       <div className="panel-heading"><div><h2>Database backup</h2><p>Create a full PostgreSQL backup of F DORA data.</p></div><Download size={20}/></div>
