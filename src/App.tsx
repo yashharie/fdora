@@ -1235,7 +1235,7 @@ function App() {
 
         <section className="page-content">
           <div className="welcome-row">
-            <div><div className="eyebrow">RESTAURANT OVERVIEW</div><h1>{active === "Dashboard" ? "Good morning, Admin" : active}</h1><p>{active === "Dashboard" ? "Here’s what’s happening at your restaurant today." : "Your restaurant operations, all in one place."}</p></div>
+            <div><div className="eyebrow">RESTAURANT OVERVIEW</div><h1>{active === "Dashboard" ? `Welcome, ${auth.user.display_name}` : active}</h1><p>{active === "Dashboard" ? "Here’s what’s happening at your restaurant today." : "Your restaurant operations, all in one place."}</p></div>
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
