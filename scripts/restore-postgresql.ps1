@@ -12,7 +12,7 @@ if([IO.Path]::GetExtension($resolved) -ne ".dump"){throw "Only PostgreSQL custom
 $checksumPath="$resolved.sha256"
 if(Test-Path $checksumPath -PathType Leaf){
  $manifest=(Get-Content -LiteralPath $checksumPath -Raw).Trim()
- if($manifest -notmatch '^([A-Fa-f0-9]{64})\\s+(.+)
+ if($manifest -notmatch '^([A-Fa-f0-9]{64})\s+(.+)
 function Find-PgTool([string]$Name){
  $cmd=Get-Command "$Name.exe" -ErrorAction SilentlyContinue
  if($cmd){return $cmd.Source}
