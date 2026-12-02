@@ -1449,6 +1449,10 @@ async fn reports(
     if !valid_report_date(from) || !valid_report_date(to) || from > to {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let dates_are_valid: bool = sqlx::query_scalar("SELECT $1::date <= $2::date")
+        .bind(from).bind(to).fetch_one(&state.db).await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !dates_are_valid { return Err(StatusCode::BAD_REQUEST); }
 
     let summary = sqlx::query_scalar::<_, serde_json::Value>(
         "WITH paid AS (
@@ -1555,7 +1559,12 @@ async fn reports(
                 SELECT SUM(e.amount) FROM expenses e
                 WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'
             ),0)::numeric(14,2)::text,
-            'expected_closing_cash', cs.expected_closing_cash::numeric(14,2)::text,
+            'expected_closing_cash', COALESCE(
+                cs.expected_closing_cash,
+                cs.opening_cash
+                  + COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.cash_session_id=cs.id AND p.method='cash' AND p.status='paid'),0)
+                  - COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'),0)
+            )::numeric(14,2)::text,
             'actual_closing_cash', cs.actual_closing_cash::numeric(14,2)::text,
             'variance', cs.variance::numeric(14,2)::text,
             'closed_at', cs.closed_at::text
