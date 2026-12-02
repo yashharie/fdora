@@ -1320,6 +1320,103 @@ struct PaymentResponse {
     message: &'static str,
 }
 
+
+#[derive(Serialize, FromRow)]
+struct BillHistoryResponse {
+    id: Uuid,
+    bill_number: i64,
+    order_number: i64,
+    order_type: String,
+    table_number: Option<String>,
+    subtotal: String,
+    total_amount: String,
+    amount_received: String,
+    change_given: String,
+    payment_method: String,
+    cashier_name: String,
+    paid_at: String,
+}
+
+#[derive(Serialize)]
+struct BillReceiptResponse {
+    id: Uuid,
+    bill_number: i64,
+    order_number: i64,
+    order_type: String,
+    table_number: Option<String>,
+    subtotal: String,
+    total_amount: String,
+    amount_received: String,
+    change_given: String,
+    payment_method: String,
+    cashier_name: String,
+    paid_at: String,
+    items: Vec<BillLineResponse>,
+}
+
+async fn list_bill_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<BillHistoryResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let bills = sqlx::query_as::<_, BillHistoryResponse>(
+        "SELECT b.id, b.bill_number, o.order_number, o.type::text AS order_type, t.table_number, \
+         b.subtotal::numeric(12,2)::text AS subtotal, b.total_amount::numeric(12,2)::text AS total_amount, \
+         p.amount_received::numeric(12,2)::text AS amount_received, p.change_given::numeric(12,2)::text AS change_given, \
+         p.method::text AS payment_method, u.display_name AS cashier_name, p.paid_at::text AS paid_at \
+         FROM bills b JOIN orders o ON o.id=b.order_id LEFT JOIN dining_tables t ON t.id=o.table_id \
+         JOIN payments p ON p.bill_id=b.id AND p.status='paid' JOIN users u ON u.id=p.recorded_by \
+         WHERE b.status='issued' ORDER BY p.paid_at DESC, b.bill_number DESC LIMIT 500",
+    ).fetch_all(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load bill history");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(bills))
+}
+
+async fn get_bill_receipt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+) -> Result<Json<BillReceiptResponse>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let bill = sqlx::query_as::<_, BillHistoryResponse>(
+        "SELECT b.id, b.bill_number, o.order_number, o.type::text AS order_type, t.table_number, \
+         b.subtotal::numeric(12,2)::text AS subtotal, b.total_amount::numeric(12,2)::text AS total_amount, \
+         p.amount_received::numeric(12,2)::text AS amount_received, p.change_given::numeric(12,2)::text AS change_given, \
+         p.method::text AS payment_method, u.display_name AS cashier_name, p.paid_at::text AS paid_at \
+         FROM bills b JOIN orders o ON o.id=b.order_id LEFT JOIN dining_tables t ON t.id=o.table_id \
+         JOIN payments p ON p.bill_id=b.id AND p.status='paid' JOIN users u ON u.id=p.recorded_by \
+         WHERE b.id=$1 AND b.status='issued'",
+    ).bind(bill_id).fetch_optional(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load bill receipt");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?.ok_or(StatusCode::NOT_FOUND)?;
+    let items = sqlx::query_as::<_, BillLineResponse>(
+        "SELECT product_name_snapshot AS product_name, quantity::text AS quantity, \
+         unit_price_snapshot::numeric(12,2)::text AS unit_price, \
+         (quantity * unit_price_snapshot)::numeric(12,2)::text AS line_total \
+         FROM order_items WHERE order_id=(SELECT order_id FROM bills WHERE id=$1) \
+         AND is_voided=FALSE ORDER BY added_at, id",
+    ).bind(bill_id).fetch_all(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load historical bill items");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(BillReceiptResponse {
+        id: bill.id, bill_number: bill.bill_number, order_number: bill.order_number,
+        order_type: bill.order_type, table_number: bill.table_number, subtotal: bill.subtotal,
+        total_amount: bill.total_amount, amount_received: bill.amount_received,
+        change_given: bill.change_given, payment_method: bill.payment_method,
+        cashier_name: bill.cashier_name, paid_at: bill.paid_at, items,
+    }))
+}
+
 fn valid_cash_amount(value: &str) -> bool {
     let value = value.trim();
     if value.is_empty() || value.len() > 13 { return false; }
@@ -1494,6 +1591,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/orders/:order_id/items", post(add_order_items))
         .route("/api/v1/orders/:order_id/bill", get(preview_order_bill))
         .route("/api/v1/orders/:order_id/pay", post(pay_order_cash))
+        .route("/api/v1/bills", get(list_bill_history))
+        .route("/api/v1/bills/:bill_id", get(get_bill_receipt))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
