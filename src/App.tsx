@@ -11,9 +11,9 @@ type AuthResult = { access_token: string; must_change_password: boolean; user: A
 type SetupCredentials = { username: string; temporary_password: string; recovery_key: string; recovery_email: string; message: string; warning: string };
 const API_BASE = "http://127.0.0.1:8787";
 
-async function apiRequest<T>(path: string, body?: unknown, token?: string): Promise<T> {
+async function apiRequest<T>(path: string, body?: unknown, token?: string, method?: "POST" | "PATCH"): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
-    method: body === undefined ? "GET" : "POST",
+    method: method ?? (body === undefined ? "GET" : "POST"),
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
@@ -140,7 +140,109 @@ const recentOrders = [
   { id: "#FD-1045", type: "Dine-in", table: "Table 07", items: "Cheese Kottu, Iced Coffee", total: "Rs. 2,100.00", status: "Preparing", time: "08:56 AM" }
 ];
 
-function App() {
+
+type StaffUser = { id: string; display_name: string; username: string; role: "owner" | "cashier" | "waiter"; is_active: boolean; created_at: string; last_login_at: string | null };
+type AdminOverview = { total_users: number; active_users: number; disabled_users: number; owner_count: number; cashier_count: number; waiter_count: number; installation_id: string; registry_enabled: boolean; registered_at: string | null };
+type StaffCredentials = { id: string; display_name: string; username: string; role: string; temporary_password: string; must_change_password: boolean; message: string };
+type AuditEntry = { id: number; actor_name: string | null; action: string; entity_type: string; entity_id: string | null; details: string; created_at: string };
+
+function StaffManagement({ token }: { token: string }) {
+  const [users, setUsers] = useState<StaffUser[]>([]);
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
+  const [editing, setEditing] = useState<StaffUser | null>(null);
+  const [createdCredentials, setCreatedCredentials] = useState<StaffCredentials | null>(null);
+  const [form, setForm] = useState({ display_name: "", username: "", role: "cashier" });
+  const [editForm, setEditForm] = useState({ display_name: "", role: "cashier" });
+
+  async function refresh() {
+    setLoading(true); setError("");
+    try {
+      const [nextOverview, nextUsers, nextAudit] = await Promise.all([
+        apiRequest<AdminOverview>("/api/v1/admin/overview", undefined, token),
+        apiRequest<StaffUser[]>("/api/v1/admin/users", undefined, token),
+        apiRequest<AuditEntry[]>("/api/v1/admin/audit-logs", undefined, token)
+      ]);
+      setOverview(nextOverview); setUsers(nextUsers); setAudit(nextAudit);
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to load staff administration."); }
+    finally { setLoading(false); }
+  }
+
+  useEffect(() => { void refresh(); }, [token]);
+
+  async function runAction(action: () => Promise<void>) {
+    setBusy(true); setError(""); setNotice("");
+    try { await action(); }
+    catch (err) { setError(err instanceof Error ? err.message : "The operation could not be completed."); }
+    finally { setBusy(false); }
+  }
+
+  async function createStaff(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await runAction(async () => {
+      const result = await apiRequest<StaffCredentials>("/api/v1/admin/users", form, token);
+      setCreatedCredentials(result); setShowCreate(false); setForm({ display_name: "", username: "", role: "cashier" });
+      setNotice("Staff account created. Save the temporary password before closing this message.");
+      await refresh();
+    });
+  }
+
+  async function saveEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); if (!editing) return;
+    await runAction(async () => {
+      await apiRequest<{ message: string }>(`/api/v1/admin/users/${editing.id}`, editForm, token, "PATCH");
+      setEditing(null); setNotice("Staff account updated."); await refresh();
+    });
+  }
+
+  async function toggleActive(user: StaffUser) {
+    const action = user.is_active ? "disable" : "reactivate";
+    if (!window.confirm(`Are you sure you want to ${action} ${user.display_name}? ${user.is_active ? "Their active sessions will be revoked." : "They will be able to sign in again."}`)) return;
+    await runAction(async () => {
+      await apiRequest<{ message: string }>(`/api/v1/admin/users/${user.id}`, { is_active: !user.is_active }, token, "PATCH");
+      setNotice(`Account ${user.is_active ? "disabled" : "reactivated"}.`); await refresh();
+    });
+  }
+
+  async function resetPassword(user: StaffUser) {
+    if (!window.confirm(`Generate a new temporary password for ${user.display_name}? Their current sessions will be revoked.`)) return;
+    await runAction(async () => {
+      const result = await apiRequest<StaffCredentials>(`/api/v1/admin/users/${user.id}/reset-password`, {}, token);
+      setCreatedCredentials(result); setNotice("A new temporary password was generated. Share it securely."); await refresh();
+    });
+  }
+
+  const filtered = users.filter(user => `${user.display_name} ${user.username} ${user.role}`.toLowerCase().includes(search.toLowerCase()));
+  const date = (value: string | null) => value ? new Date(value).toLocaleString("en-LK", { dateStyle: "medium", timeStyle: "short" }) : "Never";
+  const detail = (value: string) => { try { return JSON.stringify(JSON.parse(value)); } catch { return value; } };
+
+  return <div className="staff-workspace">
+    <div className="staff-toolbar"><div><h2>Staff administration</h2><p>Manage access to this restaurant's POS.</p></div><button className="primary-button" onClick={() => { setShowCreate(v => !v); setEditing(null); }}><Plus size={16} /> Add staff member</button></div>
+    {error ? <div className="staff-alert error">{error}</div> : null}
+    {notice ? <div className="staff-alert success">{notice}</div> : null}
+    {overview ? <div className="staff-stats">
+      <article><span>Total accounts</span><b>{overview.total_users}</b></article><article><span>Active accounts</span><b>{overview.active_users}</b></article><article><span>Cashiers</span><b>{overview.cashier_count}</b></article><article><span>Waiters</span><b>{overview.waiter_count}</b></article><article><span>Disabled</span><b>{overview.disabled_users}</b></article>
+    </div> : null}
+    {createdCredentials ? <section className="panel credential-panel"><div className="panel-heading"><div><h2>Temporary login details</h2><p>Shown once. Copy and share privately with this staff member.</p></div><button className="staff-quiet-button" onClick={() => setCreatedCredentials(null)}>Close</button></div><div className="staff-credentials"><div><small>NAME</small><b>{createdCredentials.display_name}</b></div><div><small>USERNAME</small><b>{createdCredentials.username}</b></div><div><small>TEMPORARY PASSWORD</small><b>{createdCredentials.temporary_password}</b></div><button className="staff-copy-button" onClick={() => void navigator.clipboard?.writeText(`F DORA login\nUsername: ${createdCredentials.username}\nTemporary password: ${createdCredentials.temporary_password}\nChange this password after first sign-in.`)}>Copy login details</button></div><p className="module-note">The staff member will be required to change this temporary password at first sign-in.</p></section> : null}
+    {showCreate ? <section className="panel staff-form-panel"><div className="panel-heading"><div><h2>Create staff account</h2><p>Only cashier and waiter accounts can be created here.</p></div><button className="staff-quiet-button" onClick={() => setShowCreate(false)}>Cancel</button></div><form className="staff-form" onSubmit={createStaff}><label>Display name<input required maxLength={120} value={form.display_name} onChange={e => setForm(v => ({ ...v, display_name: e.target.value }))} placeholder="e.g. Nimal Perera" /></label><label>Username<input required minLength={3} maxLength={80} pattern="[A-Za-z0-9._-]+" value={form.username} onChange={e => setForm(v => ({ ...v, username: e.target.value }))} placeholder="e.g. cashier01" /></label><label>Role<select value={form.role} onChange={e => setForm(v => ({ ...v, role: e.target.value }))}><option value="cashier">Cashier</option><option value="waiter">Waiter</option></select></label><button className="auth-submit" disabled={busy}>{busy ? "Creating…" : "Create account"}</button></form></section> : null}
+    {editing ? <section className="panel staff-form-panel"><div className="panel-heading"><div><h2>Edit {editing.display_name}</h2><p>Update the display name or assigned role.</p></div><button className="staff-quiet-button" onClick={() => setEditing(null)}>Cancel</button></div><form className="staff-form" onSubmit={saveEdit}><label>Display name<input required maxLength={120} value={editForm.display_name} onChange={e => setEditForm(v => ({ ...v, display_name: e.target.value }))} /></label><label>Role<select value={editForm.role} onChange={e => setEditForm(v => ({ ...v, role: e.target.value }))}><option value="cashier">Cashier</option><option value="waiter">Waiter</option></select></label><button className="auth-submit" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button></form></section> : null}
+    <section className="panel staff-list-panel">
+      <div className="panel-heading"><div><h2>Staff accounts</h2><p>Account status and recent sign-in activity</p></div><span className="period-tag">{users.length} ACCOUNTS</span></div>
+      <div className="table-tools"><div className="search-box"><Search size={15} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by name, username or role…" /></div><button className="filter-button" onClick={() => void refresh()} disabled={loading}>↻ Refresh</button></div>
+      {loading ? <div className="staff-empty">Loading staff accounts…</div> : filtered.length === 0 ? <div className="staff-empty">No matching staff accounts found.</div> : <div className="staff-table-wrap"><table className="staff-table"><thead><tr><th>STAFF MEMBER</th><th>ROLE</th><th>STATUS</th><th>LAST LOGIN</th><th>CREATED</th><th>ACTIONS</th></tr></thead><tbody>{filtered.map(user => <tr key={user.id}><td><b>{user.display_name}</b><small>@{user.username}</small></td><td><span className="role-pill">{user.role}</span></td><td><span className={user.is_active ? "staff-status active" : "staff-status disabled"}>{user.is_active ? "Active" : "Disabled"}</span></td><td>{date(user.last_login_at)}</td><td>{date(user.created_at)}</td><td>{user.role === "owner" ? <span className="owner-label">Protected owner</span> : <div className="staff-actions"><button onClick={() => { setEditing(user); setShowCreate(false); setEditForm({ display_name: user.display_name, role: user.role }); }}>Edit</button><button onClick={() => void resetPassword(user)} disabled={busy}>Reset password</button><button className={user.is_active ? "danger-action" : "activate-action"} onClick={() => void toggleActive(user)} disabled={busy}>{user.is_active ? "Disable" : "Reactivate"}</button></div>}</td></tr>)}</tbody></table></div>}
+    </section>
+    <section className="panel audit-panel"><div className="panel-heading"><div><h2>Recent audit history</h2><p>Latest 100 recorded staff administration events</p></div><span className="period-tag">AUDIT LOG</span></div>{loading ? <div className="staff-empty">Loading audit history…</div> : audit.length === 0 ? <div className="staff-empty">No audit events recorded yet.</div> : <div className="audit-list">{audit.map(item => <article key={item.id}><span className="audit-marker" /><div><b>{item.action.replaceAll(".", " ")}</b><p>{item.actor_name ?? "System"} · {item.entity_type}{item.entity_id ? ` · ${item.entity_id.slice(0, 8)}` : ""}</p><small>{detail(item.details)}</small></div><time>{date(item.created_at)}</time></article>)}</div>}</section>
+    {overview ? <p className="module-note">Installation ID: {overview.installation_id} · External registry: {overview.registry_enabled ? "Enabled" : "Disabled"}. This installation is not shared with a central service unless the Owner enables it.</p> : null}
+  </div>;
+}
+
+\nfunction App() {
   const [active, setActive] = useState<Section>("Dashboard");
   const [query, setQuery] = useState("");
 
@@ -153,7 +255,7 @@ function App() {
         </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list">
-          {navigation.map(({ label, icon: Icon }) => (
+          {navigation.filter(item => auth.user.role === "owner" || item.label !== "Staff & Usage").map(({ label, icon: Icon }) => (
             <button key={label} className={active === label ? "nav-item active" : "nav-item"} onClick={() => setActive(label)}>
               <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
               {label === "Orders" && <i className="nav-count">4</i>}
@@ -161,7 +263,7 @@ function App() {
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="connection"><span className="connection-dot" /><div><b>Preview mode</b><small>Sample data only</small></div></div>
+          <div className="connection"><span className="connection-dot" /><div><b>Signed in</b><small>{auth.user.role} access</small></div></div>
           <button className="profile" onClick={() => setAuth(null)} title="Sign out"><div className="avatar">{auth.user.display_name.slice(0, 2).toUpperCase()}</div><div><b>{auth.user.display_name}</b><small>{auth.user.role} account</small></div><ChevronDown size={16} /></button>
         </div>
       </aside>
@@ -182,7 +284,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
@@ -216,32 +318,7 @@ function App() {
                 <section className="panel status-panel"><div className="panel-heading"><div><h2>System status</h2><p>Local services and connectivity</p></div><span className="live-tag preview-tag">PREVIEW</span></div><div className="system-list"><div><span><Activity size={16} /> Application</span><b className="status-warning">Preview only</b></div><div><span><CircleDollarSign size={16} /> Local database</span><b className="status-warning">Not connected</b></div><div><span><ChefHat size={16} /> Kitchen printer</span><b className="status-warning">Not configured</b></div></div></section>
               </div>
             </>
-          ) : active === "Staff & Usage" ? (
-            <>
-              <div className="preview-notice"><strong>Tracking foundation added</strong><span>These services are being connected to the Owner dashboard. No staff or installation information is sent to an external service by default.</span></div>
-              <div className="content-grid">
-                <section className="panel status-panel">
-                  <div className="panel-heading"><div><h2>Staff accounts</h2><p>People who can access this restaurant's POS</p></div><span className="coming-tag">API READY</span></div>
-                  <div className="system-list">
-                    <div><span><Users size={16} /> Account totals and roles</span><b className="status-warning">API implemented</b></div>
-                    <div><span><Activity size={16} /> Create, edit, disable and reactivate</span><b className="status-warning">API implemented</b></div>
-                    <div><span><Clock3 size={16} /> Last login, password reset and audit history</span><b className="status-warning">API implemented</b></div>
-                  </div>
-                  <p className="module-note">The Owner-only API now supports staff creation, profile and role updates, disabling/reactivating accounts, temporary password resets and audit history. The interactive UI will connect after the secure login flow and protected token storage are implemented.</p>
-                </section>
-                <section className="panel status-panel">
-                  <div className="panel-heading"><div><h2>Restaurant installations</h2><p>Count of restaurants using F DORA</p></div><span className="coming-tag">IN DEVELOPMENT</span></div>
-                  <div className="system-list">
-                    <div><span><Globe2 size={16} /> Anonymous installation ID</span><b className="status-warning">Created locally</b></div>
-                    <div><span><ShieldCheck size={16} /> External sharing</span><b className="status-warning">Disabled</b></div>
-                    <div><span><Activity size={16} /> Central registry</span><b className="status-warning">Not connected</b></div>
-                  </div>
-                  <p className="module-note">A central registry is needed to count installations across different restaurants. The local POS will keep working without internet, and registration will require the Owner's permission.</p>
-                </section>
-              </div>
-            </>
-          ) : (
-            <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28} /></div><h2>{active} workspace</h2><p>This module is part of the implementation plan. Its screens and backend workflows will be added in the next development stages.</p><span className="coming-tag">MODULE IN DEVELOPMENT</span></section>
+          ) : (          <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28} /></div><h2>{active} workspace</h2><p>This module is part of the implementation plan. Its screens and backend workflows will be added in the next development stages.</p><span className="coming-tag">MODULE IN DEVELOPMENT</span></section>
           )}
           <footer>© 2026 F DORA Restaurant POS <span>Designed for simple, reliable restaurant operations.</span></footer>
         </section>
