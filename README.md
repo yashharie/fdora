@@ -46,7 +46,7 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 
 The Tauri shell now has a managed API process lifecycle. In release builds it looks for the bundled `fdora-api.exe`, starts it on loopback, waits for the database readiness endpoint, and stops the child process when the desktop exits. For development, `FDORA_API_EXECUTABLE` can point to a locally built API executable.
 
-The API process requires `DATABASE_URL`. PostgreSQL provisioning and secure storage of this connection string are not yet automated, so the desktop can open without the API when that configuration or executable is missing. See [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md) for build and development instructions.
+The desktop reads the local PostgreSQL connection string from Windows Credential Manager and passes it to the API process at startup. The setup helper creates a dedicated `fdora_app` role and `fdora` database on an existing local PostgreSQL service. PostgreSQL itself is not installed automatically yet. See [docs/postgresql-setup.md](docs/postgresql-setup.md) and [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md).
 
 ## Main workflows planned
 
@@ -72,7 +72,7 @@ The API process requires `DATABASE_URL`. PostgreSQL provisioning and secure stor
 
 ## Development
 
-Install Node.js and Rust on a Windows development machine. PostgreSQL must also be installed and configured for API development until the guided installer is completed.
+Install Node.js and Rust on a Windows development machine. PostgreSQL must be installed locally. Run `scripts/setup-postgresql.ps1` after building the desktop app to configure the database and save its credential in Windows Credential Manager.
 
 ```powershell
 npm install
@@ -80,7 +80,7 @@ cargo build --release --manifest-path services/api/Cargo.toml
 npm run tauri dev
 ```
 
-For development, configure `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before starting Tauri. Never commit credentials.
+For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before starting Tauri; this environment override is intended for development only. For normal Windows use, run the PostgreSQL setup helper once. Never commit credentials.
 
 ## Development principles
 
@@ -105,7 +105,8 @@ For development, configure `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` 
 | Printing | Not started |
 | Reports and email delivery | Not started |
 | OS-protected token storage | Not started |
-| PostgreSQL installer/bootstrap | Not started |
+| PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
+| Guided PostgreSQL installation | Not started |
 | Windows installer validation | Not started |
 
 ## License
