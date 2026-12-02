@@ -655,10 +655,16 @@ async fn update_staff_user(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let display_name = request.display_name.map(|value| {
-        let trimmed = value.trim().to_string();
-        if trimmed.is_empty() || trimmed.len() > 120 { None } else { Some(trimmed) }
-    }).transpose_option().ok_or(StatusCode::BAD_REQUEST)?;
+    let display_name = match request.display_name {
+        Some(value) => {
+            let trimmed = value.trim().to_string();
+            if trimmed.is_empty() || trimmed.len() > 120 {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
 
     let role = request.role.map(|value| value.trim().to_lowercase());
     if role.as_deref().is_some_and(|value| !matches!(value, "cashier" | "waiter")) {
@@ -815,8 +821,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/products", get(list_products))
         .route("/api/v1/tables", get(list_tables))
         .route("/api/v1/admin/overview", get(admin_overview))
-        .route("/api/v1/admin/users", get(admin_list_users))
-        .route("/api/v1/admin/users", post(create_staff_user))
+        .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
         .with_state(state)
         .layer(TraceLayer::new_for_http());
