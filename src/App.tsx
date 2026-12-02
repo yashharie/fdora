@@ -18,8 +18,9 @@ async function apiRequest<T>(path: string, body?: unknown, token?: string, metho
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   if (!response.ok) {
-    if (response.status === 409) throw new Error(path.includes("/auth/initialize") ? "F DORA has already been initialized. Please log in." : "That username is already in use. Choose another username.");
+    if (response.status === 409) throw new Error(path.includes("/auth/initialize") ? "F DORA has already been initialized. Please log in." : path.endsWith("/pay") ? "This order has already been paid or is no longer active. Refresh the order list." : path.includes("/orders/") ? "This order or product is no longer available. Refresh and try again." : "That username is already in use. Choose another username.");
     if (response.status === 401) throw new Error("The username, password or recovery key is incorrect.");
+    if (response.status === 402) throw new Error("The cash received is less than the total bill. Enter the full amount before confirming payment.");
     if (response.status === 403) throw new Error("This account is not allowed to perform this action.");
     if (response.status === 423) throw new Error("This account is temporarily locked. Please wait 15 minutes.");
     if (response.status === 503) throw new Error("The local database is not ready. Please restart F DORA.");
@@ -429,7 +430,7 @@ function TableManagement({ token, role }: { token: string; role: string }) {
 type ActiveOrder = { id:string; order_number:number; order_type:string; table_number:string|null; status:string; item_count:number; subtotal:string; items_summary:string|null; opened_at:string; opened_by:string; latest_ticket_number:number|null };
 type BillLine = { product_name:string; quantity:string; unit_price:string; line_total:string };
 type BillPreview = { order_id:string; order_number:number; order_type:string; table_number:string|null; status:string; subtotal:string; items:BillLine[] };
-type PaidReceipt = { bill_id:string; bill_number:number; order_id:string; order_number:number; subtotal:string; total_amount:string; amount_received:string; change_given:string; payment_method:string; message:string };
+type PaidReceipt = { bill_id:string; bill_number:number; order_id:string; order_number:number; subtotal:string; total_amount:string; amount_received:string; change_given:string; payment_method:string; items:BillLine[]; message:string };
 
 function OrderManagement({token,role}:{token:string;role:string}) {
   const [orders,setOrders]=useState<ActiveOrder[]>([]);
@@ -519,6 +520,7 @@ function OrderManagement({token,role}:{token:string;role:string}) {
     </div>}
     {receipt&&<div className="panel receipt-panel">
       <div className="panel-heading"><div><h2>Payment successful</h2><p>Bill #{receipt.bill_number} · Order #{receipt.order_number}</p></div><span className="receipt-paid">PAID</span></div>
+      <div className="bill-lines"><div className="bill-line bill-line-head"><span>Item</span><span>Qty</span><span>Unit price</span><span>Total</span></div>{receipt.items.map((item,i)=><div className="bill-line" key={i}><span>{item.product_name}</span><span>{item.quantity}</span><span>{Number(item.unit_price).toLocaleString("en-LK",{minimumFractionDigits:2})}</span><b>{Number(item.line_total).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div>)}</div>
       <div className="receipt-summary"><div><span>Total</span><b>Rs. {Number(receipt.total_amount).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div><div><span>Cash received</span><b>Rs. {Number(receipt.amount_received).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div><div><span>Change</span><b>Rs. {Number(receipt.change_given).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div></div>
       <p className="order-helper">{receipt.message}</p>
       <button className="primary-button" onClick={()=>window.print()}>Print payment receipt</button>
