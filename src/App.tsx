@@ -1213,7 +1213,6 @@ function App() {
           {navigation.filter(item => (auth.user.role === "owner" || (item.label !== "Staff & Usage" && item.label !== "Settings")) && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses" && item.label !== "Cash Closing" && item.label !== "Reports"))).map(({ label, icon: Icon }) => (
             <button key={label} className={active === label ? "nav-item active" : "nav-item"} onClick={() => setActive(label)}>
               <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
-              {label === "Orders" && <i className="nav-count">4</i>}
             </button>
           ))}
         </nav>
