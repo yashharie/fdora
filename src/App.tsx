@@ -242,6 +242,92 @@ function StaffManagement({ token }: { token: string }) {
   </div>;
 }
 
+
+type CatalogCategory = { id: string; name: string; sort_order: number };
+type CatalogProduct = { id: string; category_id: string | null; category_name: string | null; name: string; description: string | null; current_price: string; is_available: boolean };
+
+function ProductManagement({ token, role }: { token: string; role: string }) {
+  const [categories, setCategories] = useState<CatalogCategory[]>([]);
+  const [products, setProducts] = useState<CatalogProduct[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [categoryName, setCategoryName] = useState("");
+  const [productForm, setProductForm] = useState({ name: "", category_id: "", description: "", current_price: "" });
+  const [saving, setSaving] = useState(false);
+
+  async function refresh() {
+    setLoading(true); setError("");
+    try {
+      const [categoryRows, productRows] = await Promise.all([
+        apiRequest<CatalogCategory[]>("/api/v1/categories", undefined, token),
+        apiRequest<CatalogProduct[]>("/api/v1/products", undefined, token)
+      ]);
+      setCategories(categoryRows); setProducts(productRows);
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to load menu."); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void refresh(); }, [token]);
+
+  async function createCategory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setSaving(true); setError(""); setNotice("");
+    try {
+      await apiRequest<CatalogCategory>("/api/v1/categories", { name: categoryName, sort_order: categories.length }, token, "POST");
+      setCategoryName(""); setNotice("Category created."); await refresh();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not create category."); }
+    finally { setSaving(false); }
+  }
+
+  async function createProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setSaving(true); setError(""); setNotice("");
+    try {
+      await apiRequest<CatalogProduct>("/api/v1/products", {
+        name: productForm.name, category_id: productForm.category_id || null,
+        description: productForm.description || null, current_price: productForm.current_price, is_available: true
+      }, token, "POST");
+      setProductForm({ name: "", category_id: "", description: "", current_price: "" });
+      setNotice("Product added to the menu."); await refresh();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not create product."); }
+    finally { setSaving(false); }
+  }
+
+  async function toggleAvailability(product: CatalogProduct) {
+    setError(""); setNotice("");
+    try {
+      await apiRequest<{ message: string }>(`/api/v1/products/${product.id}`, { is_available: !product.is_available }, token, "PATCH");
+      setNotice(`${product.name} marked ${product.is_available ? "unavailable" : "available"}.`);
+      await refresh();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not update product."); }
+  }
+
+  return <div className="catalog-workspace">
+    <div className="catalog-heading"><div><h2>Menu catalogue</h2><p>Manage the products and prices shown at the point of sale.</p></div><span className="period-tag">{products.length} PRODUCTS</span></div>
+    {error && <div className="auth-alert">{error}</div>}{notice && <div className="auth-alert success">{notice}</div>}
+    {role === "owner" && <div className="catalog-forms">
+      <form className="panel catalog-form" onSubmit={createCategory}>
+        <h3>New category</h3><p>Organise menu items into sections.</p>
+        <label className="auth-field"><span>Category name</span><input value={categoryName} onChange={e => setCategoryName(e.target.value)} maxLength={80} placeholder="e.g. Rice & Curry" required /></label>
+        <button className="primary-button" disabled={saving}>Add category</button>
+      </form>
+      <form className="panel catalog-form" onSubmit={createProduct}>
+        <h3>Add product</h3><p>Set the menu item name and selling price.</p>
+        <label className="auth-field"><span>Product name</span><input value={productForm.name} onChange={e => setProductForm(v => ({ ...v, name: e.target.value }))} maxLength={140} placeholder="e.g. Chicken Kottu" required /></label>
+        <label className="auth-field"><span>Category</span><select value={productForm.category_id} onChange={e => setProductForm(v => ({ ...v, category_id: e.target.value }))}><option value="">Uncategorised</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
+        <label className="auth-field"><span>Description (optional)</span><input value={productForm.description} onChange={e => setProductForm(v => ({ ...v, description: e.target.value }))} maxLength={500} placeholder="Short description" /></label>
+        <label className="auth-field"><span>Price (LKR)</span><input type="number" min="0" max="9999999999.99" step="0.01" value={productForm.current_price} onChange={e => setProductForm(v => ({ ...v, current_price: e.target.value }))} placeholder="1250.00" required /></label>
+        <button className="primary-button" disabled={saving || !productForm.current_price}>Add product</button>
+      </form>
+    </div>}
+    <section className="panel catalog-list">
+      <div className="panel-heading"><div><h2>Available menu items</h2><p>Current selling prices. Historical order prices will remain unchanged.</p></div><button className="text-button" onClick={() => void refresh()}>Refresh ↻</button></div>
+      {loading ? <p className="catalog-empty">Loading menu…</p> : products.length === 0 ? <p className="catalog-empty">No products yet. Add your first menu item above.</p> :
+        <div className="catalog-table"><div className="catalog-row catalog-table-head"><span>PRODUCT</span><span>CATEGORY</span><span>PRICE</span><span>STATUS</span>{role === "owner" && <span>ACTION</span>}</div>
+          {products.map(product => <div className="catalog-row" key={product.id}><div><b>{product.name}</b>{product.description && <small>{product.description}</small>}</div><span>{product.category_name || "Uncategorised"}</span><strong>Rs. {Number(product.current_price).toLocaleString("en-LK", { minimumFractionDigits: 2 })}</strong><span className={product.is_available ? "catalog-available" : "catalog-unavailable"}>{product.is_available ? "Available" : "Unavailable"}</span>{role === "owner" && <button className="text-button" onClick={() => void toggleAvailability(product)}>{product.is_available ? "Disable" : "Enable"}</button>}</div>)}
+        </div>}
+    </section>
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -287,7 +373,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
