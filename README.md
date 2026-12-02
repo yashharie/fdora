@@ -11,7 +11,7 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 - Cash billing with a bill preview, full-payment validation, change calculation and itemized receipt.
 - Product and category management (no ingredient-level inventory).
 - Expense recording, cash closing and financial reports.
-- Date-filtered sales and expense reports with Excel-compatible CSV and print-to-PDF export; scheduled email delivery is planned.
+- Date-filtered sales and expense reports with CSV, native `.xlsx` workbook export and print-to-PDF; scheduled email delivery is not yet implemented.
 - Offline operation for core POS workflows.
 - Owner-triggered PostgreSQL backups with SHA-256 sidecars, checksum-aware archive verification, guarded restore script, audit history and recovery guidance.
 - A guided Windows installer.
@@ -94,6 +94,8 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 
 ## Current status
 
+The latest report-export change adds a native Excel workbook with separate Summary, Daily Sales, Payments, Service, Expenses and Cash Closing sheets. The change is committed, but a successful CI run has not yet been confirmed; treat it as unverified until the repository workflow passes.
+
 | Area | Status |
 | --- | --- |
 | Requirements and initial architecture | Documented |
@@ -105,7 +107,7 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Expense management | Category setup, cash/card/bank/other expense recording, optional receipt reference, date/search history and Owner-only reason-based cancellation with audit trail implemented; cash expenses are attached to the active register |
 | Cash register and daily closing | Opening float, session-linked cash sales and cash expenses, expected cash, actual count, variance, one session per Sri Lanka business date and audit trail implemented; migration CI passed, physical drawer testing pending |
 | Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
-| Reports and analytics | Date-filtered paid sales, daily totals, payment/service breakdowns, active expense categories, cash-session closing history, Excel-compatible CSV and print-to-PDF implemented; native `.xlsx` generation and scheduled email delivery pending |
+| Reports and analytics | Date-filtered paid sales, daily totals, payment/service breakdowns, active expense categories, cash-session closing history, CSV, native `.xlsx` workbook export and print-to-PDF implemented; scheduled email delivery pending |
 | Settings and backup | Owner-managed restaurant profile used on printed receipts, on-demand PostgreSQL custom-format backup with archive verification, owner-only diagnostics and guarded restore script with pre-restore safety backup implemented; actual Windows backup/restore drill pending |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
