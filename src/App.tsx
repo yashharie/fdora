@@ -1147,7 +1147,7 @@ function Dashboard({token,role,onNavigate}:{token:string;role:string;onNavigate:
         <div className="quick-actions">
           <button onClick={()=>onNavigate("Point of Sale")}><span className="quick-icon red"><ShoppingBag size={19}/></span><span><b>New order</b><small>Create a dine-in or takeaway order</small></span><span className="quick-arrow">→</span></button>
           <button onClick={()=>onNavigate("Tables")}><span className="quick-icon gold"><Table2 size={19}/></span><span><b>Manage tables</b><small>View table availability</small></span><span className="quick-arrow">→</span></button>
-          <button onClick={()=>onNavigate("Products")}><span className="quick-icon green"><Coffee size={19}/></span><span><b>Manage products</b><small>Update menu and prices</small></span><span className="quick-arrow">→</span></button>
+          {role==="owner"&&<button onClick={()=>onNavigate("Products")}><span className="quick-icon green"><Coffee size={19}/></span><span><b>Manage products</b><small>Update menu and prices</small></span><span className="quick-arrow">→</span></button>}
           <button onClick={()=>onNavigate("Expenses")}><span className="quick-icon blue"><CreditCard size={19}/></span><span><b>Add expense</b><small>Record a restaurant expense</small></span><span className="quick-arrow">→</span></button>
         </div>
       </section>
