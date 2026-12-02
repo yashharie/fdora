@@ -1494,7 +1494,6 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/orders/:order_id/items", post(add_order_items))
         .route("/api/v1/orders/:order_id/bill", get(preview_order_bill))
         .route("/api/v1/orders/:order_id/pay", post(pay_order_cash))
-        .route("/api/v1/orders", post(create_order))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
@@ -1510,4 +1509,23 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(%address, "F DORA API is listening");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod billing_input_tests {
+    use super::valid_cash_amount;
+
+    #[test]
+    fn accepts_valid_lkr_amounts() {
+        for value in ["0", "10", "10.5", "10.50", "9999999999.99"] {
+            assert!(valid_cash_amount(value), "expected {value} to be valid");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_or_unsupported_amounts() {
+        for value in ["", ".50", "10.", "-10", "1,000", "10.555", "10000000000", "abc", "1.00.00"] {
+            assert!(!valid_cash_amount(value), "expected {value} to be invalid");
+        }
+    }
 }
