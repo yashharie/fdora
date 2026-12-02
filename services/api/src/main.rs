@@ -1228,7 +1228,7 @@ async fn list_orders(State(state): State<AppState>, headers: HeaderMap) -> Resul
     if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
     let rows = sqlx::query_as::<_, OrderListResponse>(
         "SELECT o.id,o.order_number,o.type::text AS order_type,t.table_number,o.status::text AS status,
-         COUNT(oi.id) FILTER (WHERE oi.is_voided=FALSE)::bigint AS item_count,
+         COUNT(oi.id) FILTER (WHERE oi.is_voided=FALSE) AS item_count,
          COALESCE(SUM(oi.quantity*oi.unit_price_snapshot) FILTER (WHERE oi.is_voided=FALSE),0)::numeric(12,2)::text AS subtotal,
          STRING_AGG((oi.product_name_snapshot || ' × ' || oi.quantity::text), ', ' ORDER BY oi.added_at) FILTER (WHERE oi.is_voided=FALSE) AS items_summary,
          o.opened_at::text AS opened_at,u.display_name AS opened_by,
