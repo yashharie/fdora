@@ -1,66 +1,87 @@
-# Local API Contract (Initial)
+# Local API Contract
 
-The Rust API listens on `127.0.0.1:8787` by default. These initial endpoints are read-only and intended for the desktop application while authentication and write workflows are being developed.
+The Rust API listens on `127.0.0.1:8787` by default. The API is loopback-only until LAN authentication, authorization and deployment security have been reviewed.
 
 ## Health
 
-### `GET /health/live`
+- `GET /health/live` — process liveness.
+- `GET /health/ready` — database connectivity.
 
-Confirms that the API process is responding.
+## Authentication
 
-Example response:
+All authentication endpoints use JSON. Except for setup-status, initialize, login and recovery, API requests require an `Authorization: Bearer <access_token>` header.
 
-```json
-{ "status": "ok", "service": "fdora-api" }
-```
+### `GET /api/v1/auth/setup-status`
 
-### `GET /health/ready`
-
-Checks database connectivity.
-
-Example response:
+Returns whether an Owner account has been initialized:
 
 ```json
-{ "status": "ready", "database": "connected" }
+{ "initialized": false }
 ```
 
-Returns HTTP 503 when the database check fails.
+### `POST /api/v1/auth/initialize`
 
-## Catalog
+One-time first-run setup. Request:
 
-### `GET /api/v1/categories`
+```json
+{ "recovery_email": "owner@example.com" }
+```
 
-Returns active product categories ordered by `sort_order`, then name.
+The API creates the sole Owner account with username `owner`, a cryptographically random temporary password, and a unique recovery key. The response contains the temporary password and recovery key exactly once. Save both securely; store the recovery key offline. The endpoint returns HTTP 409 after an Owner already exists. The owner must change the temporary password after login before accessing catalog data.
 
-### `GET /api/v1/products`
+Do not expose this endpoint to a public network. The current API binds to loopback by default.
 
-Returns active products, including unavailable products so a future management screen can show their availability state. Prices are serialized as decimal strings to avoid floating-point currency conversion in the API response.
+### `POST /api/v1/auth/login`
 
-Example product:
+Request:
+
+```json
+{ "username": "owner", "password": "<temporary-password>" }
+```
+
+Returns a random bearer token, user identity, role, and `must_change_password`. Sessions expire after 12 hours. Store the token in the desktop application's protected session storage, not local storage or logs.
+
+### `POST /api/v1/auth/change-password`
+
+Requires a bearer token. Request:
+
+```json
+{ "current_password": "<current-password>", "new_password": "<new-password>" }
+```
+
+New passwords must be 12–128 characters. Changing the password revokes all active sessions; the user must log in again.
+
+### `POST /api/v1/auth/recover`
+
+Offline recovery using the one-time recovery key:
 
 ```json
 {
-  "id": "00000000-0000-0000-0000-000000000000",
-  "category_id": null,
-  "category_name": null,
-  "name": "Example item",
-  "description": null,
-  "current_price": "1250.00",
-  "is_available": true
+  "username": "owner",
+  "recovery_key": "<recovery-key>",
+  "new_password": "<new-password>"
 }
 ```
 
-### `GET /api/v1/tables`
+A successful recovery consumes the recovery key and revokes all active sessions. Recovery-key rotation and secure re-issuance still need to be implemented before production use.
 
-Returns active dining tables. `is_occupied` is true when the table has an order in an active service state: `open`, `submitted`, `preparing`, `ready`, or `served`. A completed or cancelled order does not keep a table occupied.
+**Email recovery status:** The recovery email is recorded during setup, and the database is prepared for expiring email recovery tokens. Sending verification emails and completing email-based resets require the email-delivery service and are not implemented yet. Do not treat email recovery as available until that integration is completed and tested.
 
-## Security boundary
+## Catalog
 
-- The default bind address is loopback (`127.0.0.1`); do not expose this API to the LAN yet.
-- These catalog endpoints currently have no authentication. They are read-only, but should still be treated as development endpoints.
-- Before LAN access or any write endpoints are enabled, implement authentication, role-based authorization, request validation, audit logging, and security tests.
-- Do not place credentials or secrets in API responses or source control.
+The following routes require a valid bearer token and reject sessions that have not completed the mandatory first-login password change:
 
-## Current scope
+- `GET /api/v1/categories`
+- `GET /api/v1/products`
+- `GET /api/v1/tables`
 
-These endpoints are the first database-backed read operations, not a complete POS API. Product/category/table creation and editing, order transactions, payments, kitchen ticket operations, and printer workflows remain future work.
+Product prices are serialized as decimal strings. Table occupancy is true while an order is in `open`, `submitted`, `preparing`, `ready`, or `served` state.
+
+## Security notes and remaining work
+
+- Keep the API bound to `127.0.0.1`; do not expose it to the LAN yet.
+- Passwords use Argon2id hashing; session and recovery tokens are stored as SHA-256 hashes.
+- Access tokens are bearer credentials. The desktop client must keep them in OS-protected storage and must never log them.
+- Add login throttling/lockout, email verification delivery, recovery-key rotation, logout, and role-based authorization before production/LAN deployment.
+- First-run initialization is intended to be called only by the local installer/desktop setup flow. A production installer should ensure the API is not remotely reachable during bootstrap.
+- These endpoints have not yet been compiled or integration-tested against a running PostgreSQL instance.
