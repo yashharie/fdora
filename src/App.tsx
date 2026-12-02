@@ -23,6 +23,7 @@ async function apiRequest<T>(path: string, body?: unknown, token?: string, metho
     if (response.status === 402) throw new Error("The cash received is less than the total bill. Enter the full amount before confirming payment.");
     if (response.status === 403) throw new Error("This account is not allowed to perform this action.");
     if (response.status === 423 || response.status === 429) throw new Error("This account is temporarily locked. Please wait 15 minutes.");
+    if (response.status === 412) throw new Error("Configure the SMTP server, username and sender email before enabling daily reports.");
     if (response.status === 503) throw new Error("The local database is not ready. Please restart F DORA.");
     throw new Error(`Request failed (${response.status}). Check that the local F DORA service is running.`);
   }
