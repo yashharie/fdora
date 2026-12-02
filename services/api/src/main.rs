@@ -1,5 +1,16 @@
-use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
-use serde::Serialize;
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use axum::{
+    extract::State,
+    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
+use rand::{distributions::Alphanumeric, Rng};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
 use std::{env, net::SocketAddr, time::Duration};
 use tower_http::trace::TraceLayer;
@@ -49,6 +60,77 @@ struct DiningTableResponse {
     is_occupied: bool,
 }
 
+#[derive(Serialize)]
+struct SetupStatus {
+    initialized: bool,
+}
+
+#[derive(Serialize)]
+struct InitialCredentials {
+    message: &'static str,
+    username: String,
+    temporary_password: String,
+    recovery_key: String,
+    recovery_email: String,
+    warning: &'static str,
+}
+
+#[derive(Deserialize)]
+struct InitializeRequest {
+    recovery_email: String,
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct LoginResponse {
+    access_token: String,
+    token_type: &'static str,
+    expires_in_seconds: i64,
+    must_change_password: bool,
+    user: LoginUser,
+}
+
+#[derive(Serialize)]
+struct LoginUser {
+    id: Uuid,
+    display_name: String,
+    username: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordRequest {
+    current_password: String,
+    new_password: String,
+}
+
+#[derive(Deserialize)]
+struct RecoveryRequest {
+    username: String,
+    recovery_key: String,
+    new_password: String,
+}
+
+#[derive(Serialize)]
+struct MessageResponse {
+    message: &'static str,
+}
+
+#[derive(FromRow)]
+struct AuthUser {
+    id: Uuid,
+    display_name: String,
+    username: String,
+    role: String,
+    password_hash: String,
+    must_change_password: bool,
+}
+
 async fn live() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok", service: "fdora-api" })
 }
@@ -61,13 +143,283 @@ async fn ready(State(state): State<AppState>) -> Result<Json<ReadinessResponse>,
             tracing::error!(?error, "database readiness check failed");
             StatusCode::SERVICE_UNAVAILABLE
         })?;
-
     Ok(Json(ReadinessResponse { status: "ready", database: "connected" }))
+}
+
+fn hash_secret(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hash_password(password: &str) -> Result<String, StatusCode> {
+    let salt = SaltString::generate(&mut rand::thread_rng());
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|error| {
+            tracing::error!(?error, "password hashing failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
+fn verify_password(password: &str, encoded_hash: &str) -> bool {
+    let Ok(parsed_hash) = PasswordHash::new(encoded_hash) else { return false };
+    Argon2::default().verify_password(password.as_bytes(), &parsed_hash).is_ok()
+}
+
+fn random_secret(length: usize) -> String {
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(length)
+        .map(char::from)
+        .collect()
+}
+
+async fn setup_status(State(state): State<AppState>) -> Result<Json<SetupStatus>, StatusCode> {
+    let owner_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE role = 'owner')",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to read setup status");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(SetupStatus { initialized: owner_exists }))
+}
+
+async fn initialize(
+    State(state): State<AppState>,
+    Json(request): Json<InitializeRequest>,
+) -> Result<(StatusCode, Json<InitialCredentials>), StatusCode> {
+    let email = request.recovery_email.trim().to_lowercase();
+    if email.len() > 254 || !email.contains('@') || email.chars().any(char::is_whitespace) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin initial setup");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    // Serializes concurrent first-run requests so only one owner can be initialized.
+    sqlx::query("LOCK TABLE users IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to lock users during setup");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    let owner_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE role = 'owner')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to check initial owner");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    if owner_exists {
+        return Err(StatusCode::CONFLICT);
+    }
+
+    let username = "owner".to_string();
+    let temporary_password = random_secret(20);
+    let recovery_key = format!("FDORA-{}", random_secret(40));
+    let password_hash = hash_password(&temporary_password)?;
+    let recovery_key_hash = hash_secret(&recovery_key);
+
+    sqlx::query(
+        "INSERT INTO users (display_name, username, password_hash, role, recovery_email, recovery_key_hash, must_change_password) \
+         VALUES ('Restaurant Owner', $1, $2, 'owner', $3, $4, TRUE)",
+    )
+    .bind(&username)
+    .bind(&password_hash)
+    .bind(&email)
+    .bind(&recovery_key_hash)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to create initial owner");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        tracing::error!(?error, "failed to commit initial setup");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok((StatusCode::CREATED, Json(InitialCredentials {
+        message: "Save these credentials securely. The temporary password and recovery key are shown only once.",
+        username,
+        temporary_password,
+        recovery_key,
+        recovery_email: email,
+        warning: "Change the temporary password immediately after your first login. Store the recovery key offline.",
+    })))
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Json(request): Json<LoginRequest>,
+) -> Result<Json<LoginResponse>, StatusCode> {
+    let username = request.username.trim().to_lowercase();
+    if username.is_empty() || request.password.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let user = sqlx::query_as::<_, AuthUser>(
+        "SELECT id, display_name, username, role::text AS role, password_hash, must_change_password \
+         FROM users WHERE username = $1 AND is_active = TRUE",
+    )
+    .bind(&username)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "login lookup failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let Some(user) = user else { return Err(StatusCode::UNAUTHORIZED) };
+    if !verify_password(&request.password, &user.password_hash) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    let token = Uuid::new_v4().to_string() + &random_secret(48);
+    let token_hash = hash_secret(&token);
+    let expires_in_seconds = 12 * 60 * 60_i64;
+    sqlx::query(
+        "INSERT INTO auth_sessions (user_id, token_hash, expires_at) \
+         VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 second'))",
+    )
+    .bind(user.id)
+    .bind(token_hash)
+    .bind(expires_in_seconds as f64)
+    .execute(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to create login session");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(LoginResponse {
+        access_token: token,
+        token_type: "Bearer",
+        expires_in_seconds,
+        must_change_password: user.must_change_password,
+        user: LoginUser { id: user.id, display_name: user.display_name, username: user.username, role: user.role },
+    }))
+}
+
+async fn authenticated_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AuthUser, StatusCode> {
+    let header = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()).ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = header.strip_prefix("Bearer ").ok_or(StatusCode::UNAUTHORIZED)?;
+    if token.is_empty() { return Err(StatusCode::UNAUTHORIZED); }
+    let token_hash = hash_secret(token);
+    sqlx::query_as::<_, AuthUser>(
+        "SELECT u.id, u.display_name, u.username, u.role::text AS role, u.password_hash, u.must_change_password \
+         FROM auth_sessions s JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.is_active = TRUE",
+    )
+    .bind(token_hash)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "session validation failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?
+    .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ChangePasswordRequest>,
+) -> Result<Json<MessageResponse>, StatusCode> {
+    if request.new_password.len() < 12 || request.new_password.len() > 128 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let user = authenticated_user(&state, &headers).await?;
+    if !verify_password(&request.current_password, &user.password_hash) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let new_hash = hash_password(&request.new_password)?;
+    sqlx::query("UPDATE users SET password_hash = $1, must_change_password = FALSE, updated_at = NOW() WHERE id = $2")
+        .bind(new_hash)
+        .bind(user.id)
+        .execute(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "password update failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    sqlx::query("UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user.id)
+        .execute(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to rotate sessions after password change");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(Json(MessageResponse { message: "Password changed. Please log in again." }))
+}
+
+async fn recover_password(
+    State(state): State<AppState>,
+    Json(request): Json<RecoveryRequest>,
+) -> Result<Json<MessageResponse>, StatusCode> {
+    if request.new_password.len() < 12 || request.new_password.len() > 128 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let username = request.username.trim().to_lowercase();
+    let recovery_hash = hash_secret(request.recovery_key.trim());
+    let user_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE username = $1 AND recovery_key_hash = $2 AND is_active = TRUE",
+    )
+    .bind(username)
+    .bind(recovery_hash)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "password recovery lookup failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let Some(user_id) = user_id else { return Err(StatusCode::UNAUTHORIZED) };
+
+    let new_hash = hash_password(&request.new_password)?;
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "UPDATE users SET password_hash = $1, must_change_password = FALSE, recovery_key_hash = NULL, updated_at = NOW() WHERE id = $2",
+    )
+    .bind(new_hash)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "password recovery update failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    sqlx::query("UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to revoke sessions during recovery");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(MessageResponse { message: "Password reset. Log in with your new password." }))
 }
 
 async fn list_categories(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<CategoryResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
     let rows = sqlx::query_as::<_, CategoryResponse>(
         "SELECT id, name, sort_order FROM product_categories WHERE is_active = TRUE ORDER BY sort_order, name",
     )
@@ -77,13 +429,15 @@ async fn list_categories(
         tracing::error!(?error, "failed to list product categories");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-
     Ok(Json(rows))
 }
 
 async fn list_products(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<ProductResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
     let rows = sqlx::query_as::<_, ProductResponse>(
         "SELECT p.id, p.category_id, c.name AS category_name, p.name, p.description, \
          p.current_price::text AS current_price, p.is_available \
@@ -96,13 +450,15 @@ async fn list_products(
         tracing::error!(?error, "failed to list products");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-
     Ok(Json(rows))
 }
 
 async fn list_tables(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<DiningTableResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
     let rows = sqlx::query_as::<_, DiningTableResponse>(
         "SELECT t.id, t.table_number, t.capacity, EXISTS (\
          SELECT 1 FROM orders o WHERE o.table_id = t.id \
@@ -116,7 +472,6 @@ async fn list_tables(
         tracing::error!(?error, "failed to list dining tables");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-
     Ok(Json(rows))
 }
 
@@ -136,13 +491,17 @@ async fn main() -> anyhow::Result<()> {
         .acquire_timeout(Duration::from_secs(5))
         .connect(&database_url)
         .await?;
-
     sqlx::migrate!("./migrations").run(&db).await?;
 
     let state = AppState { db };
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
+        .route("/api/v1/auth/setup-status", get(setup_status))
+        .route("/api/v1/auth/initialize", post(initialize))
+        .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/change-password", post(change_password))
+        .route("/api/v1/auth/recover", post(recover_password))
         .route("/api/v1/categories", get(list_categories))
         .route("/api/v1/products", get(list_products))
         .route("/api/v1/tables", get(list_tables))
