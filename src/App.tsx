@@ -243,8 +243,11 @@ function StaffManagement({ token }: { token: string }) {
 }
 
 \nfunction App() {
+  const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
   const [query, setQuery] = useState("");
+
+  if (!auth) return <AuthGate onAuthenticated={(token, user) => setAuth({ token, user })} />;
 
   return (
     <div className="app-shell">
