@@ -57,7 +57,7 @@ The desktop reads the local PostgreSQL connection string from Windows Credential
 5. Products and categories
 6. Bills, payments, history, cancellations and reprints
 7. Expense categories, recording, history and Owner-only cancellation
-8. Cash closing
+8. Daily cash register opening, cash sales/expense tracking and audited closing with variance
 9. Daily, monthly and custom financial reports
 10. Scheduled email notifications
 11. User roles and permissions
@@ -102,7 +102,8 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
 | PostgreSQL schema | Migrations added and applied successfully in the PostgreSQL 17 CI integration job |
 | POS and order workflows | Initial dine-in/takeaway ordering, table management and additional kitchen tickets implemented; end-to-end testing pending |
-| Expense management | Category setup, cash/card/bank/other expense recording, optional receipt reference, date/search history and Owner-only reason-based cancellation with audit trail implemented; integration testing pending |
+| Expense management | Category setup, cash/card/bank/other expense recording, optional receipt reference, date/search history and Owner-only reason-based cancellation with audit trail implemented; cash expenses are attached to the active register |
+| Cash register and daily closing | Opening float, session-linked cash sales and cash expenses, expected cash, actual count, variance, one session per Sri Lanka business date and audit trail implemented; integration testing pending |
 | Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
 | Reports and email delivery | Not started; expense reporting integration is pending |
 | OS-protected token storage | Not started |
