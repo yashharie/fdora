@@ -29,7 +29,7 @@ async function apiRequest<T>(path: string, body?: unknown, token?: string): Prom
 }
 
 function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: AuthUser) => void }) {
-  const [screen, setScreen] = useState<"checking" | "setup" | "login" | "change" | "recover">("checking");
+  const [screen, setScreen] = useState<"checking" | "setup" | "credentials" | "login" | "change" | "recover">("checking");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [credentials, setCredentials] = useState<SetupCredentials | null>(null);
