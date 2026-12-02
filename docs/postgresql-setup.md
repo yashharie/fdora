@@ -1,6 +1,6 @@
 # Local PostgreSQL provisioning
 
-This stage configures an already-installed PostgreSQL Windows service for F DORA. It creates a dedicated least-privilege application login, creates/claims the `fdora` database, and stores the generated application connection string in the current Windows user's Credential Manager.
+This stage configures an already-installed PostgreSQL Windows service for F DORA. It creates a dedicated least-privilege application login, creates a new, empty `fdora` database, and stores the generated application connection string in the current Windows user's Credential Manager.
 
 ## Before running setup
 
@@ -54,8 +54,8 @@ For development only, setting `DATABASE_URL` in the environment overrides the Cr
 
 - **This script does not install PostgreSQL.** It configures an existing PostgreSQL Windows service. A guided PostgreSQL installation/bootstrap flow and license review are still required before the promised single-installer experience is complete.
 - The script assumes the PostgreSQL service is configured to accept local TCP password authentication for the supplied administrator account. It does not weaken PostgreSQL authentication settings.
-- If the database already contains unrelated data, review it before running this setup. The script assigns ownership of the `fdora` database to `fdora_app`.
-- The setup script has not yet been executed against a real Windows/PostgreSQL installation. Test on a disposable database first.
+- **If a database named `fdora` already exists, setup stops without modifying it.** Back it up and have an administrator review it; this script intentionally does not take ownership of an existing database, change its schema permissions, or overwrite its data.
+- The setup script has not yet been executed against a real Windows/PostgreSQL installation. Test on a disposable PostgreSQL instance first.
 - The current installer includes the setup script as a resource, but does not yet launch an elevated first-run wizard automatically.
 - Windows Credential Manager protects the connection string for the current Windows user. Do not run setup under a different administrator account from the one that will use the desktop application.
 - Database backups, restore verification, PostgreSQL upgrade strategy and installer rollback are still required before production use.
