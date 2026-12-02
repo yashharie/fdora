@@ -1280,6 +1280,156 @@ async fn add_order_items(State(state): State<AppState>, headers: HeaderMap, Path
     Ok((StatusCode::CREATED,Json(CreatedOrderResponse{id:order_id,order_number:order.0,order_type:order.1,table_number:order.2,status:order.3,item_count:new_items.len(),subtotal,kitchen_ticket_number:ticket,message:"Additional items saved in a separate kitchen ticket."})))
 }
 
+
+#[derive(Serialize, FromRow)]
+struct BillLineResponse {
+    product_name: String,
+    quantity: String,
+    unit_price: String,
+    line_total: String,
+}
+
+#[derive(Serialize)]
+struct BillPreviewResponse {
+    order_id: Uuid,
+    order_number: i64,
+    order_type: String,
+    table_number: Option<String>,
+    status: String,
+    subtotal: String,
+    items: Vec<BillLineResponse>,
+}
+
+#[derive(Deserialize)]
+struct CashPaymentRequest {
+    amount_received: String,
+}
+
+#[derive(Serialize)]
+struct PaymentResponse {
+    bill_id: Uuid,
+    bill_number: i64,
+    order_id: Uuid,
+    order_number: i64,
+    subtotal: String,
+    total_amount: String,
+    amount_received: String,
+    change_given: String,
+    payment_method: &'static str,
+    message: &'static str,
+}
+
+fn valid_cash_amount(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 13 { return false; }
+    let mut parts = value.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next();
+    if parts.next().is_some() || whole.is_empty() || !whole.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    if whole.len() > 10 { return false; }
+    match fraction {
+        Some(part) => !part.is_empty() && part.len() <= 2 && part.chars().all(|c| c.is_ascii_digit()),
+        None => true,
+    }
+}
+
+async fn preview_order_bill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<BillPreviewResponse>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
+    let order = sqlx::query_as::<_, (i64, String, Option<String>, String, String)>(
+        "SELECT o.order_number, o.type::text, t.table_number, o.status::text,          COALESCE(SUM(oi.quantity * oi.unit_price_snapshot) FILTER (WHERE oi.is_voided = FALSE), 0)::numeric(12,2)::text          FROM orders o LEFT JOIN dining_tables t ON t.id=o.table_id          LEFT JOIN order_items oi ON oi.order_id=o.id WHERE o.id=$1          GROUP BY o.id,t.table_number",
+    ).bind(order_id).fetch_optional(&state.db).await
+      .map_err(|error| { tracing::error!(?error, "bill preview lookup failed"); StatusCode::INTERNAL_SERVER_ERROR })?
+      .ok_or(StatusCode::NOT_FOUND)?;
+    if !matches!(order.3.as_str(), "open"|"submitted"|"preparing"|"ready"|"served") {
+        return Err(StatusCode::CONFLICT);
+    }
+    let items = sqlx::query_as::<_, BillLineResponse>(
+        "SELECT product_name_snapshot AS product_name, quantity::text AS quantity,          unit_price_snapshot::numeric(12,2)::text AS unit_price,          (quantity * unit_price_snapshot)::numeric(12,2)::text AS line_total          FROM order_items WHERE order_id=$1 AND is_voided=FALSE ORDER BY added_at, id",
+    ).bind(order_id).fetch_all(&state.db).await
+      .map_err(|error| { tracing::error!(?error, "bill items lookup failed"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if items.is_empty() { return Err(StatusCode::BAD_REQUEST); }
+    Ok(Json(BillPreviewResponse {
+        order_id, order_number: order.0, order_type: order.1, table_number: order.2,
+        status: order.3, subtotal: order.4, items,
+    }))
+}
+
+async fn pay_order_cash(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_id): Path<Uuid>,
+    Json(request): Json<CashPaymentRequest>,
+) -> Result<(StatusCode, Json<PaymentResponse>), StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let received = request.amount_received.trim();
+    if !valid_cash_amount(received) { return Err(StatusCode::BAD_REQUEST); }
+
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin payment transaction");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let order = sqlx::query_as::<_, (i64, String, Option<String>, String)>(
+        "SELECT o.order_number, o.type::text, t.table_number, o.status::text          FROM orders o LEFT JOIN dining_tables t ON t.id=o.table_id WHERE o.id=$1 FOR UPDATE OF o",
+    ).bind(order_id).fetch_optional(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to lock order for payment"); StatusCode::INTERNAL_SERVER_ERROR })?
+      .ok_or(StatusCode::NOT_FOUND)?;
+    if !matches!(order.3.as_str(), "open"|"submitted"|"preparing"|"ready"|"served") {
+        return Err(StatusCode::CONFLICT);
+    }
+    let totals = sqlx::query_as::<_, (String, i64)>(
+        "SELECT COALESCE(SUM(quantity * unit_price_snapshot) FILTER (WHERE is_voided=FALSE),0)::numeric(12,2)::text,          COUNT(*) FILTER (WHERE is_voided=FALSE) FROM order_items WHERE order_id=$1",
+    ).bind(order_id).fetch_one(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to calculate order total"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if totals.1 == 0 { return Err(StatusCode::BAD_REQUEST); }
+    let enough: bool = sqlx::query_scalar("SELECT $1::numeric >= $2::numeric")
+        .bind(received).bind(&totals.0).fetch_one(&mut *tx).await
+        .map_err(|error| { tracing::error!(?error, "cash amount comparison failed"); StatusCode::BAD_REQUEST })?;
+    if !enough { return Err(StatusCode::PAYMENT_REQUIRED); }
+
+    let (bill_id, bill_number): (Uuid, i64) = sqlx::query_as(
+        "INSERT INTO bills(order_id,subtotal,discount_amount,total_amount,created_by)          VALUES($1,$2::numeric,0,$2::numeric,$3) RETURNING id,bill_number",
+    ).bind(order_id).bind(&totals.0).bind(user.id)
+      .fetch_one(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to create bill"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let change: String = sqlx::query_scalar(
+        "SELECT ($1::numeric - $2::numeric)::numeric(12,2)::text",
+    ).bind(received).bind(&totals.0).fetch_one(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to calculate cash change"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    sqlx::query(
+        "INSERT INTO payments(bill_id,method,amount,amount_received,change_given,recorded_by)          VALUES($1,'cash',$2::numeric,$3::numeric,$4::numeric,$5)",
+    ).bind(bill_id).bind(&totals.0).bind(received).bind(&change).bind(user.id)
+      .execute(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to record cash payment"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    sqlx::query("UPDATE orders SET status='completed', closed_at=NOW() WHERE id=$1")
+        .bind(order_id).execute(&mut *tx).await
+        .map_err(|error| { tracing::error!(?error, "failed to close paid order"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'payment.cash_received','bill',$2,$3)")
+        .bind(user.id).bind(bill_id).bind(serde_json::json!({
+            "bill_number": bill_number, "order_number": order.0, "total": totals.0,
+            "amount_received": received, "change_given": change, "method": "cash"
+        })).execute(&mut *tx).await
+        .map_err(|error| { tracing::error!(?error, "failed to audit payment"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(?error, "failed to commit payment");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok((StatusCode::CREATED, Json(PaymentResponse {
+        bill_id, bill_number, order_id, order_number: order.0, subtotal: totals.0.clone(),
+        total_amount: totals.0, amount_received: received.to_string(), change_given: change,
+        payment_method: "cash", message: "Payment recorded and order closed. The dining table is now available.",
+    })))
+}
+
 async fn list_tables(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1337,6 +1487,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/tables/:table_id", patch(update_dining_table))
         .route("/api/v1/orders", get(list_orders).post(create_order))
         .route("/api/v1/orders/:order_id/items", post(add_order_items))
+        .route("/api/v1/orders/:order_id/bill", get(preview_order_bill))
+        .route("/api/v1/orders/:order_id/pay", post(pay_order_cash))
         .route("/api/v1/orders", post(create_order))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
