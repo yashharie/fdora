@@ -1509,6 +1509,131 @@ async fn get_restaurant_settings(
     Ok(Json(settings))
 }
 
+
+#[derive(Serialize, FromRow)]
+struct EmailDeliverySettings {
+    enabled: bool,
+    recipient_email: String,
+    send_time: String,
+    timezone_name: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateEmailDeliverySettings {
+    enabled: bool,
+    recipient_email: String,
+    send_time: String,
+}
+
+#[derive(Serialize, FromRow)]
+struct EmailDeliveryJob {
+    id: Uuid,
+    business_date: String,
+    recipient_email: String,
+    status: String,
+    attempt_count: i32,
+    next_attempt_at: String,
+    sent_at: Option<String>,
+    last_error: Option<String>,
+    created_at: String,
+}
+
+async fn get_email_delivery_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<EmailDeliverySettings>, StatusCode> {
+    require_owner(&state, &headers).await?;
+    let settings = sqlx::query_as::<_, EmailDeliverySettings>(
+        "SELECT enabled, recipient_email, to_char(send_time, 'HH24:MI') AS send_time,
+                timezone_name, updated_at::text AS updated_at
+         FROM email_delivery_settings WHERE singleton_id = 1"
+    ).fetch_one(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load email delivery settings");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(settings))
+}
+
+async fn update_email_delivery_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<UpdateEmailDeliverySettings>,
+) -> Result<Json<EmailDeliverySettings>, StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let recipient = request.recipient_email.trim().to_lowercase();
+    let time = request.send_time.trim();
+    let valid_email = recipient.len() <= 254
+        && recipient.contains('@')
+        && !recipient.chars().any(char::is_whitespace)
+        && recipient.rsplit_once('@').map(|(local, domain)| {
+            !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+        }).unwrap_or(false);
+    let valid_time = time.len() == 5
+        && time.as_bytes()[2] == b':'
+        && time.as_bytes().iter().enumerate().all(|(i, b)| {
+            matches!(i, 2) || b.is_ascii_digit()
+        })
+        && time[0..2].parse::<u8>().map(|h| h < 24).unwrap_or(false)
+        && time[3..5].parse::<u8>().map(|m| m < 60).unwrap_or(false);
+    if request.enabled && (!valid_email || !valid_time) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !request.enabled && (!recipient.is_empty() && !valid_email || !valid_time) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin email settings update");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let settings = sqlx::query_as::<_, EmailDeliverySettings>(
+        "UPDATE email_delivery_settings
+         SET enabled=$1, recipient_email=$2, send_time=$3::time,
+             updated_by=$4, updated_at=NOW()
+         WHERE singleton_id=1
+         RETURNING enabled, recipient_email, to_char(send_time, 'HH24:MI') AS send_time,
+                   timezone_name, updated_at::text AS updated_at"
+    ).bind(request.enabled).bind(&recipient).bind(time).bind(owner.id)
+      .fetch_one(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to update email delivery settings");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    sqlx::query(
+        "INSERT INTO audit_logs(actor_id, action, entity_type, details)
+         VALUES($1, 'settings.email_delivery.updated', 'email_delivery_settings', $2)"
+    ).bind(owner.id).bind(serde_json::json!({
+        "enabled": request.enabled,
+        "recipient_email": recipient,
+        "send_time": time,
+        "timezone": "Asia/Colombo"
+    })).execute(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to audit email delivery settings");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    tx.commit().await.map_err(|error| {
+        tracing::error!(?error, "failed to commit email delivery settings");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(settings))
+}
+
+async fn list_email_delivery_jobs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<EmailDeliveryJob>>, StatusCode> {
+    require_owner(&state, &headers).await?;
+    let jobs = sqlx::query_as::<_, EmailDeliveryJob>(
+        "SELECT id, business_date::text AS business_date, recipient_email, status,
+                attempt_count, next_attempt_at::text AS next_attempt_at,
+                sent_at::text AS sent_at, last_error, created_at::text AS created_at
+         FROM email_delivery_jobs ORDER BY created_at DESC LIMIT 50"
+    ).fetch_all(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to load email delivery history");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(jobs))
+}
+
 async fn update_restaurant_settings(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2398,6 +2523,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/cash-sessions", post(open_cash_session))
         .route("/api/v1/cash-sessions/:session_id/close", post(close_cash_session))
         .route("/api/v1/settings/restaurant", get(get_restaurant_settings).patch(update_restaurant_settings))
+        .route("/api/v1/settings/email-delivery", get(get_email_delivery_settings).patch(update_email_delivery_settings))
+        .route("/api/v1/admin/email-delivery/jobs", get(list_email_delivery_jobs))
         .route("/api/v1/admin/backups", post(create_database_backup))
         .route("/api/v1/admin/diagnostics", get(system_diagnostics))
         .route("/api/v1/reports", get(reports))
