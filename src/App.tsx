@@ -427,7 +427,7 @@ function TableManagement({ token, role }: { token: string; role: string }) {
 type ActiveOrder = { id:string; order_number:number; order_type:string; table_number:string|null; status:string; item_count:number; subtotal:string; items_summary:string|null; opened_at:string; opened_by:string; latest_ticket_number:number|null };
 type BillLine = { product_name:string; quantity:string; unit_price:string; line_total:string };
 type BillPreview = { order_id:string; order_number:number; order_type:string; table_number:string|null; status:string; subtotal:string; items:BillLine[] };
-type PaidReceipt = { bill_id:string; bill_number:number; order_id:string; order_number:number; subtotal:string; total_amount:string; amount_received:string; change_given:string; payment_method:string; items:BillLine[]; message:string };
+type PaidReceipt = { bill_id:string; bill_number:number; order_id:string; order_number:number; subtotal:string; total_amount:string; amount_received:string; change_given:string; payment_method:string; restaurant_name:string;restaurant_address:string;restaurant_phone:string;restaurant_email:string;receipt_footer:string;items:BillLine[]; message:string };
 
 function OrderManagement({token,role}:{token:string;role:string}) {
   const [orders,setOrders]=useState<ActiveOrder[]>([]);
@@ -516,9 +516,11 @@ function OrderManagement({token,role}:{token:string;role:string}) {
       </div>}
     </div>}
     {receipt&&<div className="panel receipt-panel">
-      <div className="panel-heading"><div><h2>Payment successful</h2><p>Bill #{receipt.bill_number} · Order #{receipt.order_number}</p></div><span className="receipt-paid">PAID</span></div>
+      <div className="panel-heading"><div><h2>{receipt.restaurant_name} · PAYMENT RECEIPT</h2><p>Bill #{receipt.bill_number} · Order #{receipt.order_number}</p></div><span className="receipt-paid">PAID</span></div>
+      {(receipt.restaurant_address||receipt.restaurant_phone||receipt.restaurant_email)&&<div className="historical-receipt-meta"><span>{receipt.restaurant_address}</span><span>{receipt.restaurant_phone}</span><span>{receipt.restaurant_email}</span></div>}
       <div className="bill-lines"><div className="bill-line bill-line-head"><span>Item</span><span>Qty</span><span>Unit price</span><span>Total</span></div>{receipt.items.map((item,i)=><div className="bill-line" key={i}><span>{item.product_name}</span><span>{item.quantity}</span><span>{Number(item.unit_price).toLocaleString("en-LK",{minimumFractionDigits:2})}</span><b>{Number(item.line_total).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div>)}</div>
       <div className="receipt-summary"><div><span>Total</span><b>Rs. {Number(receipt.total_amount).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div><div><span>Cash received</span><b>Rs. {Number(receipt.amount_received).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div><div><span>Change</span><b>Rs. {Number(receipt.change_given).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div></div>
+      <p className="receipt-business-footer">{receipt.receipt_footer}</p>
       <p className="order-helper">{receipt.message}</p>
       <button className="primary-button" onClick={()=>window.print()}>Print payment receipt</button>
     </div>}
