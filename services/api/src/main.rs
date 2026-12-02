@@ -60,6 +60,30 @@ struct DiningTableResponse {
     is_occupied: bool,
 }
 
+#[derive(Serialize, FromRow)]
+struct AdminOverviewResponse {
+    total_users: i64,
+    active_users: i64,
+    disabled_users: i64,
+    owner_count: i64,
+    cashier_count: i64,
+    waiter_count: i64,
+    installation_id: Uuid,
+    registry_enabled: bool,
+    registered_at: Option<String>,
+}
+
+#[derive(Serialize, FromRow)]
+struct AdminUserResponse {
+    id: Uuid,
+    display_name: String,
+    username: String,
+    role: String,
+    is_active: bool,
+    created_at: String,
+    last_login_at: Option<String>,
+}
+
 #[derive(Serialize)]
 struct SetupStatus {
     initialized: bool,
@@ -331,6 +355,15 @@ async fn login(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
+    sqlx::query("UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1")
+        .bind(user.id)
+        .execute(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to update last login timestamp");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
     let token = Uuid::new_v4().to_string() + &random_secret(48);
     let token_hash = hash_secret(&token);
     let expires_in_seconds = 12 * 60 * 60_i64;
@@ -460,6 +493,48 @@ async fn recover_password(
     Ok(Json(MessageResponse { message: "Password reset. Log in with your new password." }))
 }
 
+async fn require_owner(state: &AppState, headers: &HeaderMap) -> Result<AuthUser, StatusCode> {
+    let user = authenticated_user(state, headers).await?;
+    if user.must_change_password || user.role != "owner" {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(user)
+}
+
+async fn admin_overview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<AdminOverviewResponse>, StatusCode> {
+    require_owner(&state, &headers).await?;
+    let row = sqlx::query_as::<_, AdminOverviewResponse>(
+        "SELECT          COUNT(u.id)::bigint AS total_users,          COUNT(u.id) FILTER (WHERE u.is_active = TRUE)::bigint AS active_users,          COUNT(u.id) FILTER (WHERE u.is_active = FALSE)::bigint AS disabled_users,          COUNT(u.id) FILTER (WHERE u.role = 'owner')::bigint AS owner_count,          COUNT(u.id) FILTER (WHERE u.role = 'cashier')::bigint AS cashier_count,          COUNT(u.id) FILTER (WHERE u.role = 'waiter')::bigint AS waiter_count,          i.installation_id, i.registry_enabled, i.registered_at::text AS registered_at          FROM users u CROSS JOIN app_installation i          WHERE i.singleton_id = 1          GROUP BY i.installation_id, i.registry_enabled, i.registered_at",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to load admin overview");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(row))
+}
+
+async fn admin_list_users(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AdminUserResponse>>, StatusCode> {
+    require_owner(&state, &headers).await?;
+    let users = sqlx::query_as::<_, AdminUserResponse>(
+        "SELECT id, display_name, username, role::text AS role, is_active,          created_at::text AS created_at, last_login_at::text AS last_login_at          FROM users ORDER BY created_at DESC, display_name",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to list staff accounts");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(users))
+}
+
 async fn list_categories(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -551,6 +626,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/categories", get(list_categories))
         .route("/api/v1/products", get(list_products))
         .route("/api/v1/tables", get(list_tables))
+        .route("/api/v1/admin/overview", get(admin_overview))
+        .route("/api/v1/admin/users", get(admin_list_users))
         .with_state(state)
         .layer(TraceLayer::new_for_http());
 
