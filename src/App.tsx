@@ -18,7 +18,7 @@ async function apiRequest<T>(path: string, body?: unknown, token?: string, metho
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   if (!response.ok) {
-    if (response.status === 409) throw new Error(path.includes("/auth/initialize") ? "F DORA has already been initialized. Please log in." : path.endsWith("/pay") ? "This order has already been paid or is no longer active. Refresh the order list." : path.includes("/orders/") ? "This order or product is no longer available. Refresh and try again." : "That username is already in use. Choose another username.");
+    if (response.status === 409) throw new Error(path.includes("/auth/initialize") ? "F DORA has already been initialized. Please log in." : path.endsWith("/pay") ? "This order has already been paid or is no longer active. Refresh the order list." : path.includes("/orders/") ? "This order or product is no longer available. Refresh and try again." : path.includes("/expense-categories") ? "That expense category already exists. Choose a different name." : path.includes("/expenses/") ? "This expense has already been cancelled or changed. Refresh the expense history." : "That username is already in use. Choose another username.");
     if (response.status === 401) throw new Error("The username, password or recovery key is incorrect.");
     if (response.status === 402) throw new Error("The cash received is less than the total bill. Enter the full amount before confirming payment.");
     if (response.status === 403) throw new Error("This account is not allowed to perform this action.");
