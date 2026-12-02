@@ -46,7 +46,7 @@ function App() {
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="connection"><span className="connection-dot" /><div><b>Local system</b><small>Ready to use offline</small></div></div>
+          <div className="connection"><span className="connection-dot" /><div><b>Preview mode</b><small>Sample data only</small></div></div>
           <button className="profile"><div className="avatar">AD</div><div><b>Administrator</b><small>Owner account</small></div><ChevronDown size={16} /></button>
         </div>
       </aside>
@@ -55,7 +55,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>F DORA</span><b>/</b>{active}</div>
           <div className="top-actions">
-            <div className="date-chip"><Clock3 size={15} /> Monday, 02 December 2026</div>
+            <div className="date-chip"><Clock3 size={15} /> {new Date().toLocaleDateString("en-LK", { weekday: "long", day: "2-digit", month: "long", year: "numeric" })}</div>
             <button className="icon-button" aria-label="Notifications"><Bell size={18} /><i /></button>
             <div className="top-avatar">AD</div>
           </div>
@@ -69,7 +69,7 @@ function App() {
 
           {active === "Dashboard" ? (
             <>
-              <div className="stats-grid">
+              <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>\n              <div className="stats-grid">
                 <article className="stat-card"><div className="stat-top"><span>Today’s sales</span><span className="stat-icon red"><CircleDollarSign size={19} /></span></div><strong>Rs. 48,250.00</strong><small className="positive"><TrendingUp size={13} /> 12.8% <em>vs yesterday</em></small><div className="sparkline red-line"><span /><span /><span /><span /><span /><span /><span /><span /></div></article>
                 <article className="stat-card"><div className="stat-top"><span>Total orders</span><span className="stat-icon gold"><ClipboardList size={19} /></span></div><strong>36</strong><small className="positive"><TrendingUp size={13} /> 8.2% <em>vs yesterday</em></small><div className="sparkline gold-line"><span /><span /><span /><span /><span /><span /><span /><span /></div></article>
                 <article className="stat-card"><div className="stat-top"><span>Occupied tables</span><span className="stat-icon green"><Table2 size={19} /></span></div><strong>08 <small className="muted-total">/ 12</small></strong><small className="neutral">4 tables available</small><div className="progress-track"><span style={{ width: "66%" }} /></div></article>
@@ -97,7 +97,7 @@ function App() {
 
               <div className="bottom-grid">
                 <section className="panel summary-panel"><div className="panel-heading"><div><h2>Today’s sales summary</h2><p>Sales split by order type</p></div><span className="period-tag">TODAY</span></div><div className="sales-summary"><div className="donut"><div><b>Rs. 48.2K</b><small>Total sales</small></div></div><div className="legend"><div><i className="legend-dot dine" /><span>Dine-in<small>24 orders</small></span><b>Rs. 34,600</b></div><div><i className="legend-dot take" /><span>Takeaway<small>12 orders</small></span><b>Rs. 13,650</b></div></div></div></section>
-                <section className="panel status-panel"><div className="panel-heading"><div><h2>System status</h2><p>Local services and connectivity</p></div><span className="live-tag"><i /> ALL SYSTEMS NORMAL</span></div><div className="system-list"><div><span><Activity size={16} /> Application</span><b>Running</b></div><div><span><CircleDollarSign size={16} /> Local database</span><b>Connected</b></div><div><span><ChefHat size={16} /> Kitchen printer</span><b className="status-warning">Not configured</b></div></div></section>
+                <section className="panel status-panel"><div className="panel-heading"><div><h2>System status</h2><p>Local services and connectivity</p></div><span className="live-tag preview-tag">PREVIEW</span></div><div className="system-list"><div><span><Activity size={16} /> Application</span><b className="status-warning">Preview only</b></div><div><span><CircleDollarSign size={16} /> Local database</span><b className="status-warning">Not connected</b></div><div><span><ChefHat size={16} /> Kitchen printer</span><b className="status-warning">Not configured</b></div></div></section>
               </div>
             </>
           ) : (
