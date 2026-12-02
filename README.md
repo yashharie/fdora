@@ -2,7 +2,7 @@
 
 An offline-first Windows point-of-sale (POS) application for restaurant operations. F DORA is designed to launch on one computer and support future waiter tablets over the restaurant's local network.
 
-> **Project status:** Repository initialization and implementation planning. The features below describe the agreed scope; they are not yet claims of completed functionality.
+> **Project status:** Initial repository scaffold and early API development. Most restaurant workflows are still planned and are not ready for live use.
 
 ## Goals
 
@@ -107,11 +107,11 @@ fdora/
 | Requirements and initial architecture | Planned |
 | Repository documentation | Started |
 | Desktop application scaffold | Initial shell created; build not yet verified |
-| Rust API | Initial Axum service and health checks added; business endpoints pending |
-| PostgreSQL schema and migrations | Initial schema migration added; review and integration tests pending |
-| POS and order workflows | Not started |
+| Rust API | Health checks and initial read-only category, product and table endpoints added; not yet tested |
+| PostgreSQL schema and migrations | Initial schema and migration added; review and integration tests pending |
+| Catalog API | Initial read-only endpoints added; management operations pending |\n| POS and order workflows | Not started |
 | Printing | Not started |
-| Reports and email delivery | Not started |
+| Reports and email delivery | Not started |\n| API contract documentation | Initial endpoints documented |
 | Windows installer | Not started |
 | Automated and on-device testing | Not started |
 
