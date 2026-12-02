@@ -934,6 +934,48 @@ function Reports({ token }: { token: string }) {
   </div>;
 }
 
+
+function Dashboard({token,onNavigate}:{token:string;onNavigate:(section:Section)=>void}) {
+  const today=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Colombo"});
+  const [data,setData]=useState<ReportData|null>(null);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState("");
+  const money=(value:string)=>Number(value||0).toLocaleString("en-LK",{minimumFractionDigits:2,maximumFractionDigits:2});
+  useEffect(()=>{
+    let active=true;
+    apiRequest<ReportData>("/api/v1/reports?from="+today+"&to="+today,undefined,token)
+      .then(result=>{if(active)setData(result);})
+      .catch(e=>{if(active)setError(e instanceof Error?e.message:"Unable to load today's figures.");})
+      .finally(()=>{if(active)setLoading(false);});
+    return ()=>{active=false;};
+  },[token,today]);
+  return <div className="dashboard-live">
+    {error&&<div className="staff-alert error">{error}</div>}
+    <div className="stats-grid">
+      <article className="stat-card"><div className="stat-top"><span>Today’s paid sales</span><span className="stat-icon red"><CircleDollarSign size={19}/></span></div><strong>{loading?"—":"Rs. "+money(data?.summary.sales||"0")}</strong><small className="neutral">{loading?"Loading live totals":(data?.summary.bill_count||0)+" paid bills today"}</small></article>
+      <article className="stat-card"><div className="stat-top"><span>Paid bills</span><span className="stat-icon gold"><ClipboardList size={19}/></span></div><strong>{loading?"—":data?.summary.bill_count||0}</strong><small className="neutral">Completed and paid transactions</small></article>
+      <article className="stat-card"><div className="stat-top"><span>Recorded expenses</span><span className="stat-icon blue"><Wallet size={19}/></span></div><strong>{loading?"—":"Rs. "+money(data?.summary.expenses||"0")}</strong><small className="neutral">Active expenses today</small></article>
+      <article className="stat-card"><div className="stat-top"><span>Sales less expenses</span><span className="stat-icon green"><TrendingUp size={19}/></span></div><strong>{loading?"—":"Rs. "+money(data?.summary.sales_less_expenses||"0")}</strong><small className="neutral">Operating estimate, not net profit</small></article>
+    </div>
+    <div className="content-grid">
+      <section className="panel orders-panel">
+        <div className="panel-heading"><div><h2>Today’s sales breakdown</h2><p>Paid sales by dine-in and takeaway service</p></div><button className="text-button" onClick={()=>onNavigate("Reports")}>View reports →</button></div>
+        {loading?<div className="staff-empty">Loading sales data…</div>:!data||data.service_breakdown.length===0?<div className="staff-empty">No paid sales recorded today.</div>:<div className="dashboard-service-list">{data.service_breakdown.map(item=><div key={item.service}><span>{item.service.replace("_"," ")}</span><b>Rs. {money(item.amount)}</b><small>{item.bills} paid bills</small></div>)}</div>}
+      </section>
+      <section className="panel quick-panel">
+        <div className="panel-heading"><div><h2>Quick actions</h2><p>Common tasks at a glance</p></div></div>
+        <div className="quick-actions">
+          <button onClick={()=>onNavigate("Point of Sale")}><span className="quick-icon red"><ShoppingBag size={19}/></span><span><b>New order</b><small>Create a dine-in or takeaway order</small></span><span className="quick-arrow">→</span></button>
+          <button onClick={()=>onNavigate("Tables")}><span className="quick-icon gold"><Table2 size={19}/></span><span><b>Manage tables</b><small>View table availability</small></span><span className="quick-arrow">→</span></button>
+          <button onClick={()=>onNavigate("Products")}><span className="quick-icon green"><Coffee size={19}/></span><span><b>Manage products</b><small>Update menu and prices</small></span><span className="quick-arrow">→</span></button>
+          <button onClick={()=>onNavigate("Expenses")}><span className="quick-icon blue"><CreditCard size={19}/></span><span><b>Add expense</b><small>Record a restaurant expense</small></span><span className="quick-arrow">→</span></button>
+        </div>
+      </section>
+    </div>
+    <div className="dashboard-live-footer"><span><Activity size={14}/> Live database figures</span><span>Business date: {today} · Asia/Colombo</span><button className="text-button" onClick={()=>onNavigate("Reports")}>Open financial reports →</button></div>
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -979,41 +1021,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Cash Closing" ? <CashClosing token={auth.token} /> : active === "Reports" ? <Reports token={auth.token} /> : active === "Dashboard" ? (
-            <>
-              <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
-              <div className="stats-grid">
-                <article className="stat-card"><div className="stat-top"><span>Today’s sales</span><span className="stat-icon red"><CircleDollarSign size={19} /></span></div><strong>Rs. 48,250.00</strong><small className="positive"><TrendingUp size={13} /> 12.8% <em>vs yesterday</em></small><div className="sparkline red-line"><span /><span /><span /><span /><span /><span /><span /><span /></div></article>
-                <article className="stat-card"><div className="stat-top"><span>Total orders</span><span className="stat-icon gold"><ClipboardList size={19} /></span></div><strong>36</strong><small className="positive"><TrendingUp size={13} /> 8.2% <em>vs yesterday</em></small><div className="sparkline gold-line"><span /><span /><span /><span /><span /><span /><span /><span /></div></article>
-                <article className="stat-card"><div className="stat-top"><span>Occupied tables</span><span className="stat-icon green"><Table2 size={19} /></span></div><strong>08 <small className="muted-total">/ 12</small></strong><small className="neutral">4 tables available</small><div className="progress-track"><span style={{ width: "66%" }} /></div></article>
-                <article className="stat-card"><div className="stat-top"><span>Recorded expenses</span><span className="stat-icon blue"><Wallet size={19} /></span></div><strong>Rs. 8,750.00</strong><small className="neutral">Today’s recorded expenses</small><div className="progress-track blue-track"><span style={{ width: "28%" }} /></div></article>
-              </div>
-
-              <div className="content-grid">
-                <section className="panel orders-panel">
-                  <div className="panel-heading"><div><h2>Recent orders</h2><p>Latest activity from your restaurant</p></div><button className="text-button" onClick={() => setActive("Orders")}>View all <span>→</span></button></div>
-                  <div className="table-tools"><div className="search-box"><Search size={15} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search orders..." /></div><button className="filter-button">Today <ChevronDown size={14} /></button></div>
-                  <div className="orders-table"><div className="table-head"><span>ORDER</span><span>TYPE / TABLE</span><span>ITEMS</span><span>TOTAL</span><span>STATUS</span></div>
-                    {recentOrders.filter(o => (o.id + o.table + o.items).toLowerCase().includes(query.toLowerCase())).map(order => <div className="order-row" key={order.id}><b>{order.id}<small>{order.time}</small></b><span>{order.type}<small>{order.table}</small></span><span className="item-summary">{order.items}</span><strong>{order.total}</strong><span><i className={"status " + order.status.toLowerCase()}>{order.status}</i></span></div>)}
-                  </div>
-                </section>
-                <section className="panel quick-panel">
-                  <div className="panel-heading"><div><h2>Quick actions</h2><p>Common tasks at a glance</p></div></div>
-                  <div className="quick-actions">
-                    <button onClick={() => setActive("Point of Sale")}><span className="quick-icon red"><ShoppingBag size={19} /></span><span><b>New order</b><small>Create a dine-in or takeaway order</small></span><span className="quick-arrow">→</span></button>
-                    <button onClick={() => setActive("Tables")}><span className="quick-icon gold"><Table2 size={19} /></span><span><b>Manage tables</b><small>View table availability</small></span><span className="quick-arrow">→</span></button>
-                    <button onClick={() => setActive("Products")}><span className="quick-icon green"><Coffee size={19} /></span><span><b>Manage products</b><small>Update menu and prices</small></span><span className="quick-arrow">→</span></button>
-                    <button onClick={() => setActive("Expenses")}><span className="quick-icon blue"><CreditCard size={19} /></span><span><b>Add expense</b><small>Record a restaurant expense</small></span><span className="quick-arrow">→</span></button>
-                  </div>
-                </section>
-              </div>
-
-              <div className="bottom-grid">
-                <section className="panel summary-panel"><div className="panel-heading"><div><h2>Today’s sales summary</h2><p>Sales split by order type</p></div><span className="period-tag">TODAY</span></div><div className="sales-summary"><div className="donut"><div><b>Rs. 48.2K</b><small>Total sales</small></div></div><div className="legend"><div><i className="legend-dot dine" /><span>Dine-in<small>24 orders</small></span><b>Rs. 34,600</b></div><div><i className="legend-dot take" /><span>Takeaway<small>12 orders</small></span><b>Rs. 13,650</b></div></div></div></section>
-                <section className="panel status-panel"><div className="panel-heading"><div><h2>System status</h2><p>Local services and connectivity</p></div><span className="live-tag preview-tag">PREVIEW</span></div><div className="system-list"><div><span><Activity size={16} /> Application</span><b className="status-warning">Preview only</b></div><div><span><CircleDollarSign size={16} /> Local database</span><b className="status-warning">Not connected</b></div><div><span><ChefHat size={16} /> Kitchen printer</span><b className="status-warning">Not configured</b></div></div></section>
-              </div>
-            </>
-          ) : (          <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28} /></div><h2>{active} workspace</h2><p>This module is part of the implementation plan. Its screens and backend workflows will be added in the next development stages.</p><span className="coming-tag">MODULE IN DEVELOPMENT</span></section>
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Cash Closing" ? <CashClosing token={auth.token} /> : active === "Reports" ? <Reports token={auth.token} /> : active === "Dashboard" ? <Dashboard token={auth.token} onNavigate={setActive} />(          <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28} /></div><h2>{active} workspace</h2><p>This module is part of the implementation plan. Its screens and backend workflows will be added in the next development stages.</p><span className="coming-tag">MODULE IN DEVELOPMENT</span></section>
           )}
           <footer>© 2026 F DORA Restaurant POS <span>Designed for simple, reliable restaurant operations.</span></footer>
         </section>
