@@ -930,6 +930,83 @@ function Reports({ token }: { token: string }) {
 }
 
 
+
+type RestaurantProfile = {restaurant_name:string;address:string;phone:string;email:string;receipt_footer:string;updated_at:string};
+type BackupResult = {filename:string;path:string;size_bytes:number;created_at_epoch:number};
+
+function SettingsWorkspace({token}:{token:string}) {
+  const [profile,setProfile]=useState<RestaurantProfile>({restaurant_name:"F DORA Restaurant",address:"",phone:"",email:"",receipt_footer:"Thank you for dining with us!",updated_at:""});
+  const [loading,setLoading]=useState(true);
+  const [saving,setSaving]=useState(false);
+  const [backingUp,setBackingUp]=useState(false);
+  const [error,setError]=useState("");
+  const [message,setMessage]=useState("");
+  const [backup,setBackup]=useState<BackupResult|null>(null);
+  const [confirmBackup,setConfirmBackup]=useState(false);
+  const moneySize=(bytes:number)=>bytes<1024*1024?(bytes/1024).toFixed(1)+" KB":(bytes/1024/1024).toFixed(2)+" MB";
+  useEffect(()=>{
+    let active=true;
+    apiRequest<RestaurantProfile>("/api/v1/settings/restaurant",undefined,token)
+      .then(value=>{if(active)setProfile(value);})
+      .catch(e=>{if(active)setError(e instanceof Error?e.message:"Could not load settings.");})
+      .finally(()=>{if(active)setLoading(false);});
+    return ()=>{active=false;};
+  },[token]);
+
+  async function saveProfile(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();setSaving(true);setError("");setMessage("");
+    try{
+      const saved=await apiRequest<RestaurantProfile>("/api/v1/settings/restaurant",profile,token,"PATCH");
+      setProfile(saved);setMessage("Restaurant profile saved successfully.");
+    }catch(e){setError(e instanceof Error?e.message:"Could not save restaurant settings.");}
+    finally{setSaving(false);}
+  }
+  async function createBackup(){
+    setBackingUp(true);setError("");setMessage("");setConfirmBackup(false);
+    try{
+      const result=await apiRequest<BackupResult>("/api/v1/admin/backups",{},token);
+      setBackup(result);setMessage("Database backup created and saved successfully.");
+    }catch(e){setError(e instanceof Error?e.message:"Backup failed. Check that PostgreSQL command-line tools are installed.");}
+    finally{setBackingUp(false);}
+  }
+  return <div className="settings-workspace">
+    {error&&<div className="staff-alert error">{error}</div>}
+    {message&&<div className="staff-alert success">{message}</div>}
+    <section className="panel settings-panel">
+      <div className="panel-heading"><div><h2>Restaurant profile</h2><p>These details identify your restaurant on printed receipts.</p></div><Settings size={20}/></div>
+      {loading?<div className="staff-empty">Loading restaurant settings…</div>:<form className="settings-form" onSubmit={saveProfile}>
+        <label>Restaurant name<input required maxLength={120} value={profile.restaurant_name} onChange={e=>setProfile({...profile,restaurant_name:e.target.value})} placeholder="F DORA Restaurant"/></label>
+        <label>Contact number<input maxLength={40} value={profile.phone} onChange={e=>setProfile({...profile,phone:e.target.value})} placeholder="+94 …"/></label>
+        <label>Email address<input type="email" maxLength={254} value={profile.email} onChange={e=>setProfile({...profile,email:e.target.value})} placeholder="restaurant@example.com"/></label>
+        <label className="settings-wide">Restaurant address<textarea maxLength={500} rows={2} value={profile.address} onChange={e=>setProfile({...profile,address:e.target.value})} placeholder="Street, town, Sri Lanka"/></label>
+        <label className="settings-wide">Receipt footer<textarea maxLength={300} rows={2} value={profile.receipt_footer} onChange={e=>setProfile({...profile,receipt_footer:e.target.value})} placeholder="Thank you for dining with us!"/></label>
+        <div className="settings-form-actions"><small>Last updated: {profile.updated_at?new Date(profile.updated_at).toLocaleString("en-LK"):"Not yet updated"}</small><button className="primary-button" disabled={saving}>{saving?"Saving…":"Save restaurant profile"}</button></div>
+      </form>}
+    </section>
+    <section className="panel settings-panel">
+      <div className="panel-heading"><div><h2>Database backup</h2><p>Create a full PostgreSQL backup of F DORA data.</p></div><Download size={20}/></div>
+      <div className="backup-info-grid">
+        <div><b>Automatic backup location</b><span>Documents / F DORA Backups</span></div>
+        <div><b>Backup format</b><span>PostgreSQL custom archive (.dump)</span></div>
+        <div><b>Database credentials</b><span>Read from the running local API environment; never displayed here</span></div>
+      </div>
+      <div className="backup-warning"><b>Keep backups safe</b><p>Copy backup files to an encrypted external drive or trusted cloud storage. A backup stored only on this computer will not protect you if the drive fails.</p></div>
+      {confirmBackup?<div className="backup-confirm"><span>Create a new full database backup now?</span><button className="primary-button" onClick={createBackup} disabled={backingUp}>{backingUp?"Creating…":"Confirm backup"}</button><button className="staff-quiet-button" onClick={()=>setConfirmBackup(false)}>Cancel</button></div>:<button className="primary-button" onClick={()=>setConfirmBackup(true)} disabled={backingUp}>{backingUp?"Creating backup…":"Create database backup"}</button>}
+      {backup&&<div className="backup-result"><b><Activity size={15}/> Latest backup created</b><span>{backup.filename}</span><small>{moneySize(backup.size_bytes)} · {new Date(backup.created_at_epoch*1000).toLocaleString("en-LK")}</small><code>{backup.path}</code></div>}
+    </section>
+    <section className="panel settings-panel">
+      <div className="panel-heading"><div><h2>Restore and recovery</h2><p>Recovery procedures for a damaged or replaced computer.</p></div><Activity size={20}/></div>
+      <ol className="recovery-steps">
+        <li>Install PostgreSQL and F DORA on the replacement or repaired computer.</li>
+        <li>Keep a separate copy of the current database before attempting recovery.</li>
+        <li>Use the matching PostgreSQL <code>pg_restore</code> tool to restore a verified <code>.dump</code> archive into a dedicated F DORA database.</li>
+        <li>Reconnect F DORA to the restored database and verify users, products, bills, expenses and cash sessions before opening for business.</li>
+      </ol>
+      <div className="backup-warning"><b>Restore is not automated in this release.</b><p>Do not overwrite a live database by running an unfamiliar restore command. Follow the recovery guide and have an administrator verify the target database first.</p></div>
+    </section>
+  </div>;
+}
+
 function Dashboard({token,role,onNavigate}:{token:string;role:string;onNavigate:(section:Section)=>void}) {
   const today=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Colombo"});
   const [data,setData]=useState<ReportData|null>(null);
@@ -1008,6 +1085,9 @@ function App() {
     case "Reports":
       sectionContent = <Reports token={auth.token} />;
       break;
+    case "Settings":
+      sectionContent = auth.user.role === "owner" ? <SettingsWorkspace token={auth.token} /> : null;
+      break;
     case "Dashboard":
       sectionContent = <Dashboard token={auth.token} role={auth.user.role} onNavigate={setActive} />;
       break;
@@ -1025,7 +1105,7 @@ function App() {
         </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list">
-          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses" && item.label !== "Cash Closing" && item.label !== "Reports"))).map(({ label, icon: Icon }) => (
+          {navigation.filter(item => (auth.user.role === "owner" || (item.label !== "Staff & Usage" && item.label !== "Settings")) && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses" && item.label !== "Cash Closing" && item.label !== "Reports"))).map(({ label, icon: Icon }) => (
             <button key={label} className={active === label ? "nav-item active" : "nav-item"} onClick={() => setActive(label)}>
               <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
               {label === "Orders" && <i className="nav-count">4</i>}
