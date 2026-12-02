@@ -94,26 +94,24 @@ try {
     $appPassword = [Convert]::ToBase64String($randomBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
     $sqlPassword = $appPassword.Replace("'", "''")
 
+    # Never take ownership of, alter, or overwrite an existing database.
+    # This avoids silently changing permissions or exposing unrelated customer data.
+    $existingDatabase = Invoke-PsqlWithInput -PsqlPath $psqlPath -Database "postgres" -AdminUser $PostgresAdminUser -ServerPort $Port -Sql "SELECT datname FROM pg_database WHERE datname = 'fdora';" -AdminPassword $adminPassword
+    if (-not [string]::IsNullOrWhiteSpace($existingDatabase.Trim())) {
+        throw "A database named 'fdora' already exists on this PostgreSQL server. F DORA has not modified it. Back it up and review its contents/ownership before proceeding; use a dedicated clean PostgreSQL instance or have an administrator provision a fresh F DORA database."
+    }
+
     $bootstrapSql = @"
 SELECT format('CREATE ROLE fdora_app LOGIN PASSWORD %L', '$sqlPassword')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fdora_app')
 \gexec
 ALTER ROLE fdora_app WITH LOGIN PASSWORD '$sqlPassword';
-SELECT format('CREATE DATABASE fdora OWNER fdora_app')
-WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'fdora')
-\gexec
-ALTER DATABASE fdora OWNER TO fdora_app;
+CREATE DATABASE fdora OWNER fdora_app;
 GRANT ALL PRIVILEGES ON DATABASE fdora TO fdora_app;
 "@
 
-    Write-Host "Creating the F DORA database role and database..." -ForegroundColor Cyan
+    Write-Host "Creating the dedicated F DORA database role and a new empty database..." -ForegroundColor Cyan
     [void](Invoke-PsqlWithInput -PsqlPath $psqlPath -Database "postgres" -AdminUser $PostgresAdminUser -ServerPort $Port -Sql $bootstrapSql -AdminPassword $adminPassword)
-
-    $schemaSql = @"
-ALTER SCHEMA public OWNER TO fdora_app;
-GRANT ALL ON SCHEMA public TO fdora_app;
-"@
-    [void](Invoke-PsqlWithInput -PsqlPath $psqlPath -Database "fdora" -AdminUser $PostgresAdminUser -ServerPort $Port -Sql $schemaSql -AdminPassword $adminPassword)
 
     if (-not $DesktopExecutable) {
         $root = Split-Path -Parent $PSScriptRoot
@@ -162,5 +160,7 @@ finally {
     $adminPassword = $null
     $appPassword = $null
     $connectionString = $null
+    $sqlPassword = $null
+    if ($randomBytes) { [Array]::Clear($randomBytes, 0, $randomBytes.Length) }
     $secureAdminPassword = $null
 }
