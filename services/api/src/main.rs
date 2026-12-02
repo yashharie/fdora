@@ -1379,6 +1379,11 @@ struct BillReceiptResponse {
     payment_method: String,
     cashier_name: String,
     paid_at: String,
+    restaurant_name: String,
+    restaurant_address: String,
+    restaurant_phone: String,
+    restaurant_email: String,
+    receipt_footer: String,
     items: Vec<BillLineResponse>,
 }
 
@@ -1436,12 +1441,21 @@ async fn get_bill_receipt(
         tracing::error!(?error, "failed to load historical bill items");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    let profile=sqlx::query_as::<_,RestaurantSettings>(
+        "SELECT restaurant_name,address,phone,email,receipt_footer,updated_at::text AS updated_at FROM restaurant_settings WHERE singleton_id=1"
+    ).fetch_one(&state.db).await.map_err(|error|{
+        tracing::error!(?error,"failed to load receipt branding");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
     Ok(Json(BillReceiptResponse {
         id: bill.id, bill_number: bill.bill_number, order_number: bill.order_number,
         order_type: bill.order_type, table_number: bill.table_number, subtotal: bill.subtotal,
         total_amount: bill.total_amount, amount_received: bill.amount_received,
         change_given: bill.change_given, payment_method: bill.payment_method,
-        cashier_name: bill.cashier_name, paid_at: bill.paid_at, items,
+        cashier_name: bill.cashier_name, paid_at: bill.paid_at,
+        restaurant_name:profile.restaurant_name,restaurant_address:profile.address,
+        restaurant_phone:profile.phone,restaurant_email:profile.email,receipt_footer:profile.receipt_footer,
+        items,
     }))
 }
 
