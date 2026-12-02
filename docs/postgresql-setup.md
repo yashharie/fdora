@@ -53,7 +53,7 @@ For development only, setting `DATABASE_URL` in the environment overrides the Cr
 ## Important limitations
 
 - **This script does not install PostgreSQL.** It configures an existing PostgreSQL Windows service. A guided PostgreSQL installation/bootstrap flow and license review are still required before the promised single-installer experience is complete.
-- If multiple PostgreSQL Windows services are installed, setup stops rather than guessing which database server to use. Temporarily stop/remove the unused instance or use a dedicated PostgreSQL installation before retrying.
+- If multiple PostgreSQL Windows services are installed, setup requires `-ServiceName` and stops rather than guessing which database server to use.
 - The script assumes the PostgreSQL service is configured to accept local TCP password authentication for the supplied administrator account. It does not weaken PostgreSQL authentication settings.
 - **If a database named `fdora` already exists, setup stops without modifying it.** Back it up and have an administrator review it; this script intentionally does not take ownership of an existing database, change its schema permissions, or overwrite its data.
 - The setup script has not yet been executed against a real Windows/PostgreSQL installation. Test on a disposable PostgreSQL instance first.
