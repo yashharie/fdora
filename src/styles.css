@@ -174,3 +174,13 @@
   .reports-kpis b,.reports-breakdown b,.reports-bar-row>b{color:#111!important}
   body{background:#fff!important;color:#111!important}
 }
+
+.dashboard-service-list{display:grid;gap:0;margin-top:8px}
+.dashboard-service-list>div{display:grid;grid-template-columns:1fr auto;gap:5px 10px;padding:14px 3px;border-bottom:1px solid #303039}
+.dashboard-service-list>div:last-child{border:0}
+.dashboard-service-list span{font-size:11px;color:#d4d1d8;text-transform:capitalize}
+.dashboard-service-list b{font-size:11px;color:#e9d09b}
+.dashboard-service-list small{grid-column:1/-1;color:#85838d;font-size:9px}
+.dashboard-live-footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 2px;color:#85838d;font-size:9px}
+.dashboard-live-footer>span:first-child{display:flex;align-items:center;gap:6px;color:#79c99e}
+.dashboard-live-footer button{margin-left:auto}
