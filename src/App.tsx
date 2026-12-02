@@ -427,22 +427,102 @@ function TableManagement({ token, role }: { token: string; role: string }) {
 }
 
 type ActiveOrder = { id:string; order_number:number; order_type:string; table_number:string|null; status:string; item_count:number; subtotal:string; items_summary:string|null; opened_at:string; opened_by:string; latest_ticket_number:number|null };
-function OrderManagement({token}:{token:string}) {
-  const [orders,setOrders]=useState<ActiveOrder[]>([]);const [products,setProducts]=useState<CatalogProduct[]>([]);
-  const [selected,setSelected]=useState("");const [cart,setCart]=useState<Record<string,number>>({});
-  const [loading,setLoading]=useState(true);const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");
-  async function refresh(){setLoading(true);setError("");try{const [o,p]=await Promise.all([apiRequest<ActiveOrder[]>("/api/v1/orders",undefined,token),apiRequest<CatalogProduct[]>("/api/v1/products",undefined,token)]);setOrders(o);setProducts(p.filter(x=>x.is_available));if(selected&&!o.some(x=>x.id===selected))setSelected("");}catch(e){setError(e instanceof Error?e.message:"Could not load active orders.");}finally{setLoading(false);}}
+type BillLine = { product_name:string; quantity:string; unit_price:string; line_total:string };
+type BillPreview = { order_id:string; order_number:number; order_type:string; table_number:string|null; status:string; subtotal:string; items:BillLine[] };
+type PaidReceipt = { bill_id:string; bill_number:number; order_id:string; order_number:number; subtotal:string; total_amount:string; amount_received:string; change_given:string; payment_method:string; message:string };
+
+function OrderManagement({token,role}:{token:string;role:string}) {
+  const [orders,setOrders]=useState<ActiveOrder[]>([]);
+  const [products,setProducts]=useState<CatalogProduct[]>([]);
+  const [selected,setSelected]=useState("");
+  const [cart,setCart]=useState<Record<string,number>>({});
+  const [bill,setBill]=useState<BillPreview|null>(null);
+  const [amountReceived,setAmountReceived]=useState("");
+  const [receipt,setReceipt]=useState<PaidReceipt|null>(null);
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  async function refresh(){
+    setLoading(true);setError("");
+    try{
+      const [o,p]=await Promise.all([
+        apiRequest<ActiveOrder[]>("/api/v1/orders",undefined,token),
+        apiRequest<CatalogProduct[]>("/api/v1/products",undefined,token)
+      ]);
+      setOrders(o);setProducts(p.filter(x=>x.is_available));
+      if(selected&&!o.some(x=>x.id===selected)){setSelected("");setBill(null);}
+    }catch(e){setError(e instanceof Error?e.message:"Could not load active orders.");}
+    finally{setLoading(false);}
+  }
   useEffect(()=>{void refresh();},[token]);
-  const chosen=orders.find(o=>o.id===selected);const lines=products.filter(p=>(cart[p.id]||0)>0);
-  function quantity(id:string,n:number){setCart(v=>{const next={...v};const q=(next[id]||0)+n;if(q<=0)delete next[id];else next[id]=Math.min(99,q);return next;});}
-  async function addItems(){if(!selected||!lines.length)return;setBusy(true);setError("");setNotice("");try{const result=await apiRequest<CreatedPosOrder>("/api/v1/orders/"+selected+"/items",{items:lines.map(p=>({product_id:p.id,quantity:cart[p.id]}))},token,"POST");setNotice("Additional items added. Kitchen ticket #"+result.kitchen_ticket_number+" created with only the new items.");setCart({});await refresh();}catch(e){setError(e instanceof Error?e.message:"Could not add items to this order.");}finally{setBusy(false);}}
-  return <div className="order-management"><div className="panel"><div className="panel-heading"><div><h2>Active orders</h2><p>Open restaurant orders that have not been paid and closed.</p></div><button className="text-button" onClick={()=>void refresh()}>Refresh ↻</button></div>{error&&<div className="auth-alert">{error}</div>}{notice&&<div className="auth-alert success">{notice}</div>}
-    {loading?<p className="catalog-empty">Loading active orders…</p>:orders.length===0?<p className="catalog-empty">There are no active orders right now.</p>:<div className="active-order-list">{orders.map(o=><button key={o.id} className={"active-order-card "+(selected===o.id?"selected":"")} onClick={()=>setSelected(o.id)}><div><b>Order #{o.order_number}</b><span>{o.order_type==="dine_in"?(o.table_number||"Dine-in"):"Takeaway"} · {o.item_count} items</span><small>{o.items_summary||"No items"}</small></div><div><strong>Rs. {Number(o.subtotal).toLocaleString("en-LK",{minimumFractionDigits:2})}</strong><small>{o.status} · {o.opened_by}</small></div></button>)}</div>}
-  </div>
-  {chosen&&<div className="panel add-items-panel"><div className="panel-heading"><div><h2>Add items to order #{chosen.order_number}</h2><p>Only newly added items will be sent to the kitchen.</p></div><span className="period-tag">TICKET #{chosen.latest_ticket_number??"—"}</span></div>
-    <div className="add-items-product-list">{products.map(p=><div className="add-items-product" key={p.id}><div><b>{p.name}</b><small>Rs. {Number(p.current_price).toLocaleString("en-LK",{minimumFractionDigits:2})}</small></div><div className="pos-quantity"><button onClick={()=>quantity(p.id,-1)}>−</button><b>{cart[p.id]||0}</b><button onClick={()=>quantity(p.id,1)}>+</button></div></div>)}</div>
-    <button className="primary-button pos-submit" disabled={busy||!lines.length} onClick={()=>void addItems()}>{busy?"Adding items…":"Add items & create additional kitchen ticket"}</button>
-  </div>}
+  const chosen=orders.find(o=>o.id===selected);
+  const lines=products.filter(p=>(cart[p.id]||0)>0);
+  const changeAmount=amountReceived.trim()!==""&&Number.isFinite(Number(amountReceived))&&bill
+    ? Math.max(0,Number(amountReceived)-Number(bill.subtotal)):null;
+  function quantity(id:string,n:number){
+    setCart(v=>{const next={...v};const q=(next[id]||0)+n;if(q<=0)delete next[id];else next[id]=Math.min(99,q);return next;});
+  }
+  async function addItems(){
+    if(!selected||!lines.length)return;
+    setBusy(true);setError("");setNotice("");
+    try{
+      const result=await apiRequest<CreatedPosOrder>("/api/v1/orders/"+selected+"/items",{items:lines.map(p=>({product_id:p.id,quantity:cart[p.id]}))},token,"POST");
+      setNotice("Additional items added. Kitchen ticket #"+result.kitchen_ticket_number+" created with only the new items.");
+      setCart({});setBill(null);await refresh();
+    }catch(e){setError(e instanceof Error?e.message:"Could not add items to this order.");}
+    finally{setBusy(false);}
+  }
+  async function previewBill(){
+    if(!selected)return;
+    setBusy(true);setError("");setNotice("");
+    try{
+      const result=await apiRequest<BillPreview>("/api/v1/orders/"+selected+"/bill",undefined,token);
+      setBill(result);setAmountReceived(result.subtotal);
+    }catch(e){setError(e instanceof Error?e.message:"Could not prepare the bill.");}
+    finally{setBusy(false);}
+  }
+  async function takePayment(){
+    if(!selected||!bill)return;
+    if(role!=="owner"&&role!=="cashier"){setError("Only the Owner or Cashier can receive payment.");return;}
+    setBusy(true);setError("");setNotice("");
+    try{
+      const result=await apiRequest<PaidReceipt>("/api/v1/orders/"+selected+"/pay",{amount_received:amountReceived},token,"POST");
+      setReceipt(result);setSelected("");setBill(null);setCart({});setAmountReceived("");
+      await refresh();
+    }catch(e){setError(e instanceof Error?e.message:"Could not record the payment.");}
+    finally{setBusy(false);}
+  }
+  return <div className="order-management">
+    <div className="panel">
+      <div className="panel-heading"><div><h2>Active orders</h2><p>Open restaurant orders that have not been paid and closed.</p></div><button className="text-button" onClick={()=>void refresh()}>Refresh ↻</button></div>
+      {error&&<div className="auth-alert">{error}</div>}
+      {notice&&<div className="auth-alert success">{notice}</div>}
+      {loading?<p className="catalog-empty">Loading active orders…</p>:orders.length===0?<p className="catalog-empty">There are no active orders right now.</p>:<div className="active-order-list">{orders.map(o=><button key={o.id} className={"active-order-card "+(selected===o.id?"selected":"")} onClick={()=>{setSelected(o.id);setBill(null);setCart({});}}><div><b>Order #{o.order_number}</b><span>{o.order_type==="dine_in"?(o.table_number||"Dine-in"):"Takeaway"} · {o.item_count} items</span><small>{o.items_summary||"No items"}</small></div><div><strong>Rs. {Number(o.subtotal).toLocaleString("en-LK",{minimumFractionDigits:2})}</strong><small>{o.status} · {o.opened_by}</small></div></button>)}</div>}
+    </div>
+    {chosen&&<div className="panel add-items-panel">
+      <div className="panel-heading"><div><h2>Order #{chosen.order_number}</h2><p>Add more items or prepare the final customer bill.</p></div><span className="period-tag">TICKET #{chosen.latest_ticket_number??"—"}</span></div>
+      <h3 className="order-section-title">Add more items</h3>
+      <p className="order-helper">Only newly added items will be sent to the kitchen.</p>
+      <div className="add-items-product-list">{products.map(p=><div className="add-items-product" key={p.id}><div><b>{p.name}</b><small>Rs. {Number(p.current_price).toLocaleString("en-LK",{minimumFractionDigits:2})}</small></div><div className="pos-quantity"><button onClick={()=>quantity(p.id,-1)}>−</button><b>{cart[p.id]||0}</b><button onClick={()=>quantity(p.id,1)}>+</button></div></div>)}</div>
+      <button className="primary-button pos-submit" disabled={busy||!lines.length} onClick={()=>void addItems()}>{busy?"Saving…":"Add items & create additional kitchen ticket"}</button>
+      <div className="bill-action-row"><div><h3 className="order-section-title">Customer billing</h3><p className="order-helper">Generate the final bill when the customer is ready to pay.</p></div><button className="primary-button" disabled={busy||chosen.item_count===0} onClick={()=>void previewBill()}>{busy?"Preparing…":"Prepare bill"}</button></div>
+      {bill&&<div className="bill-panel">
+        <div className="bill-heading"><div><b>F DORA · CUSTOMER BILL</b><small>Order #{bill.order_number} · {bill.order_type==="dine_in"?(bill.table_number||"Dine-in"):"Takeaway"}</small></div><strong>Rs. {Number(bill.subtotal).toLocaleString("en-LK",{minimumFractionDigits:2})}</strong></div>
+        <div className="bill-lines"><div className="bill-line bill-line-head"><span>Item</span><span>Qty</span><span>Unit price</span><span>Total</span></div>{bill.items.map((item,i)=><div className="bill-line" key={i}><span>{item.product_name}</span><span>{item.quantity}</span><span>{Number(item.unit_price).toLocaleString("en-LK",{minimumFractionDigits:2})}</span><b>{Number(item.line_total).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div>)}</div>
+        <div className="bill-total-row"><span>Total due</span><b>Rs. {Number(bill.subtotal).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div>
+        <label className="cash-received-field"><span>Cash received (LKR)</span><input inputMode="decimal" value={amountReceived} onChange={e=>setAmountReceived(e.target.value)} placeholder="Enter amount received"/></label>
+        <div className="cash-change-row"><span>Change to return</span><b>{changeAmount===null?"—":"Rs. "+changeAmount.toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div>
+        <button className="primary-button pos-submit" disabled={busy||role==="waiter"||!amountReceived.trim()||!Number.isFinite(Number(amountReceived))||Number(amountReceived)<Number(bill.subtotal)} onClick={()=>void takePayment()}>{busy?"Recording payment…":role==="waiter"?"Cashier or Owner required":"Confirm cash payment & close order"}</button>
+        <small className="bill-footnote">Full payment only. Underpayment is rejected. The table is released after the payment is committed.</small>
+      </div>}
+    </div>}
+    {receipt&&<div className="panel receipt-panel">
+      <div className="panel-heading"><div><h2>Payment successful</h2><p>Bill #{receipt.bill_number} · Order #{receipt.order_number}</p></div><span className="receipt-paid">PAID</span></div>
+      <div className="receipt-summary"><div><span>Total</span><b>Rs. {Number(receipt.total_amount).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div><div><span>Cash received</span><b>Rs. {Number(receipt.amount_received).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div><div><span>Change</span><b>Rs. {Number(receipt.change_given).toLocaleString("en-LK",{minimumFractionDigits:2})}</b></div></div>
+      <p className="order-helper">{receipt.message}</p>
+      <button className="primary-button" onClick={()=>window.print()}>Print payment receipt</button>
+    </div>}
   </div>;
 }
 
@@ -491,7 +571,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
