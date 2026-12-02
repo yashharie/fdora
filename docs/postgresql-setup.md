@@ -37,8 +37,8 @@ The script prompts for the PostgreSQL administrator password using a secure prom
 
 1. Locates the PostgreSQL Windows service and starts it if stopped.
 2. Locates `psql.exe`.
-3. Generates a new random password for the dedicated `fdora_app` database role.
-4. Creates or updates the `fdora_app` role and creates or assigns ownership of the `fdora` database.
+3. Checks that neither the `fdora` database nor the `fdora_app` role already exists. If either exists, setup stops without changing it.
+4. Generates a new random password and creates a new dedicated `fdora_app` role and empty `fdora` database.
 5. Stores the connection string using the desktop executable's `--store-db-credential` helper, which writes to Windows Credential Manager.
 6. Clears the setup script's in-memory password variables when it exits.
 
@@ -53,6 +53,7 @@ For development only, setting `DATABASE_URL` in the environment overrides the Cr
 ## Important limitations
 
 - **This script does not install PostgreSQL.** It configures an existing PostgreSQL Windows service. A guided PostgreSQL installation/bootstrap flow and license review are still required before the promised single-installer experience is complete.
+- If multiple PostgreSQL Windows services are installed, select the intended instance explicitly; the script must not guess which database server to use.
 - The script assumes the PostgreSQL service is configured to accept local TCP password authentication for the supplied administrator account. It does not weaken PostgreSQL authentication settings.
 - **If a database named `fdora` already exists, setup stops without modifying it.** Back it up and have an administrator review it; this script intentionally does not take ownership of an existing database, change its schema permissions, or overwrite its data.
 - The setup script has not yet been executed against a real Windows/PostgreSQL installation. Test on a disposable PostgreSQL instance first.
