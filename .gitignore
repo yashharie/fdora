@@ -10,6 +10,9 @@ target/
 services/api/Cargo.lock
 src-tauri/Cargo.lock
 
+# Downloaded build dependencies (too large for the repo; fetched by build-windows.ps1)
+vendor/
+
 # Tauri
 src-tauri/target/
 src-tauri/gen/

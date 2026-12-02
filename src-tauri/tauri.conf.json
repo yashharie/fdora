@@ -34,7 +34,14 @@
     ],
     "resources": {
       "../services/api/target/release/fdora-api.exe": "fdora-api.exe",
-      "../scripts/setup-postgresql.ps1": "setup-postgresql.ps1"
+      "../scripts/setup-postgresql.ps1": "setup-postgresql.ps1",
+      "../vendor/postgresql-17-setup.exe": "postgresql-17-setup.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh",
+        "minimumWebview2Version": "2.0.0"
+      }
     },
     "shortDescription": "Restaurant billing and management system",
     "category": "Business"

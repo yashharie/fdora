@@ -6,7 +6,14 @@ param(
     [string]$PostgresAdminUser = "postgres",
     [string]$DesktopExecutable,
     [ValidatePattern("^postgresql.*$")]
-    [string]$ServiceName
+    [string]$ServiceName,
+    # When -Silent is set the script runs fully non-interactively.
+    # It uses the well-known setup password written by the NSIS installer
+    # and exits 0 on success, 2 if the database already exists (safe to
+    # ignore on reinstall), or 1 on any other error.
+    [switch]$Silent,
+    # The temporary admin password the NSIS installer set during unattended PG install.
+    [string]$SilentAdminPassword = "fdorapgadmin_setup"
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,6 +65,10 @@ function Invoke-PsqlWithInput {
 
 $services = @(Get-Service -Name "postgresql*" -ErrorAction SilentlyContinue)
 if ($services.Count -eq 0) {
+    if ($Silent) {
+        Write-Error "No PostgreSQL service found. The installer should have installed it."
+        exit 1
+    }
     throw "A PostgreSQL Windows service was not found. Install PostgreSQL for Windows first, then run this setup again. The guided PostgreSQL installer will be added to the F DORA installer stage."
 }
 
@@ -66,8 +77,15 @@ if ($ServiceName) {
     if (-not $service) { throw "The PostgreSQL service '$ServiceName' was not found." }
 }
 elseif ($services.Count -gt 1) {
-    $names = ($services | ForEach-Object { $_.Name }) -join ", "
-    throw "Multiple PostgreSQL services were found ($names). Specify the intended service with -ServiceName to avoid connecting to the wrong database instance."
+    if ($Silent) {
+        # In silent mode prefer postgresql-x64-17, otherwise take the first.
+        $service = $services | Where-Object { $_.Name -eq "postgresql-x64-17" } | Select-Object -First 1
+        if (-not $service) { $service = $services[0] }
+    }
+    else {
+        $names = ($services | ForEach-Object { $_.Name }) -join ", "
+        throw "Multiple PostgreSQL services were found ($names). Specify the intended service with -ServiceName to avoid connecting to the wrong database instance."
+    }
 }
 else {
     $service = $services[0]
@@ -85,6 +103,13 @@ if ($env:ProgramFiles) {
     $psqlCandidates += Get-ChildItem -Path (Join-Path $env:ProgramFiles "PostgreSQL") -Filter "psql.exe" -Recurse -ErrorAction SilentlyContinue |
         ForEach-Object { $_.FullName }
 }
+# When running from the NSIS installer the bundled PostgreSQL is installed
+# into a pgsql subfolder of the app install directory (passed via script location).
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ($scriptDir) {
+    $bundledPsql = Join-Path $scriptDir "pgsql\bin\psql.exe"
+    if (Test-Path $bundledPsql) { $psqlCandidates += $bundledPsql }
+}
 $psqlCommand = Get-Command psql.exe -ErrorAction SilentlyContinue
 if ($psqlCommand) { $psqlCandidates += $psqlCommand.Source }
 $psqlPath = $psqlCandidates | Select-Object -First 1
@@ -94,10 +119,16 @@ if (-not $psqlPath -or -not (Test-Path $psqlPath)) {
 
 Write-Host "F DORA will create/use a dedicated PostgreSQL role and database on this computer." -ForegroundColor Cyan
 Write-Host "Only localhost (127.0.0.1) will be used. The PostgreSQL administrator password is not saved." -ForegroundColor Gray
-$secureAdminPassword = Read-Host "Enter the PostgreSQL administrator password" -AsSecureString
-$adminPassword = Get-PlainTextFromSecureString $secureAdminPassword
-if ([string]::IsNullOrWhiteSpace($adminPassword)) {
-    throw "The PostgreSQL administrator password cannot be empty."
+
+if ($Silent) {
+    $adminPassword = $SilentAdminPassword
+}
+else {
+    $secureAdminPassword = Read-Host "Enter the PostgreSQL administrator password" -AsSecureString
+    $adminPassword = Get-PlainTextFromSecureString $secureAdminPassword
+    if ([string]::IsNullOrWhiteSpace($adminPassword)) {
+        throw "The PostgreSQL administrator password cannot be empty."
+    }
 }
 
 try {
@@ -111,11 +142,19 @@ try {
     # This avoids silently changing permissions or exposing unrelated customer data.
     $existingDatabase = Invoke-PsqlWithInput -PsqlPath $psqlPath -Database "postgres" -AdminUser $PostgresAdminUser -ServerPort $Port -Sql "SELECT datname FROM pg_database WHERE datname = 'fdora';" -AdminPassword $adminPassword
     if (-not [string]::IsNullOrWhiteSpace($existingDatabase.Trim())) {
+        if ($Silent) {
+            Write-Host "Database 'fdora' already exists - keeping it intact (reinstall)."
+            exit 2
+        }
         throw "A database named 'fdora' already exists on this PostgreSQL server. F DORA has not modified it. Back it up and review its contents/ownership before proceeding; use a dedicated clean PostgreSQL instance or have an administrator provision a fresh F DORA database."
     }
 
     $existingRole = Invoke-PsqlWithInput -PsqlPath $psqlPath -Database "postgres" -AdminUser $PostgresAdminUser -ServerPort $Port -Sql "SELECT rolname FROM pg_roles WHERE rolname = 'fdora_app';" -AdminPassword $adminPassword
     if (-not [string]::IsNullOrWhiteSpace($existingRole.Trim())) {
+        if ($Silent) {
+            Write-Host "Role 'fdora_app' already exists - skipping creation (reinstall)."
+            exit 2
+        }
         throw "A PostgreSQL role named 'fdora_app' already exists. F DORA has not changed its password or permissions. Ask an administrator to review that role before retrying."
     }
 
