@@ -2,7 +2,7 @@ import { useState } from "react";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
-  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users, Globe2
+  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users, Globe2, ShieldCheck
 } from "lucide-react";
 
 type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
