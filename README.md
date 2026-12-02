@@ -13,7 +13,7 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 - Expense recording, cash closing and financial reports.
 - Date-filtered sales and expense reports with Excel-compatible CSV and print-to-PDF export; scheduled email delivery is planned.
 - Offline operation for core POS workflows.
-- Owner-triggered PostgreSQL backups, archive verification, guarded restore script, audit history and recovery guidance.
+- Owner-triggered PostgreSQL backups with SHA-256 sidecars, checksum-aware archive verification, guarded restore script, audit history and recovery guidance.
 - A guided Windows installer.
 - Future waiter-tablet ordering over the restaurant LAN.
 
