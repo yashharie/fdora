@@ -98,7 +98,7 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | --- | --- |
 | Requirements and initial architecture | Documented |
 | Desktop shell and frontend | Authentication, staff, catalog, POS, orders, billing, expense, cash closing, reports and live dashboard screens implemented; end-to-end testing pending |
-| Rust API | Authentication, staff administration, audit and read-only catalog endpoints added; PostgreSQL integration tests pending |
+| Rust API | Authentication, POS, billing, expenses, cash sessions, reports, owner-managed restaurant profile, verified PostgreSQL backups and system diagnostics implemented; integration testing continues |
 | Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
 | PostgreSQL schema | Migrations added and applied successfully in the PostgreSQL 17 CI integration job |
 | POS and order workflows | Initial dine-in/takeaway ordering, table management and additional kitchen tickets implemented; end-to-end testing pending |
@@ -106,7 +106,7 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Cash register and daily closing | Opening float, session-linked cash sales and cash expenses, expected cash, actual count, variance, one session per Sri Lanka business date and audit trail implemented; migration CI passed, physical drawer testing pending |
 | Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
 | Reports and analytics | Date-filtered paid sales, daily totals, payment/service breakdowns, active expense categories, cash-session closing history, Excel-compatible CSV and print-to-PDF implemented; native `.xlsx` generation and scheduled email delivery pending |
-| Settings and backup | Owner-managed restaurant profile, on-demand PostgreSQL custom-format backup to Documents, archive verification script and guarded restore script with pre-restore safety backup implemented; actual Windows backup/restore drill pending |
+| Settings and backup | Owner-managed restaurant profile used on printed receipts, on-demand PostgreSQL custom-format backup with archive verification, owner-only diagnostics and guarded restore script with pre-restore safety backup implemented; actual Windows backup/restore drill pending |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
 | Guided PostgreSQL installation | Not started; EDB installer integration and secure unattended setup are being evaluated |
