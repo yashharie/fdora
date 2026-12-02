@@ -109,11 +109,11 @@ function App() {
                 <section className="panel status-panel">
                   <div className="panel-heading"><div><h2>Staff accounts</h2><p>People who can access this restaurant's POS</p></div><span className="coming-tag">API READY</span></div>
                   <div className="system-list">
-                    <div><span><Users size={16} /> Account totals by role</span><b className="status-warning">UI pending</b></div>
-                    <div><span><Activity size={16} /> Active and disabled accounts</span><b className="status-warning">UI pending</b></div>
-                    <div><span><Clock3 size={16} /> Last successful login</span><b className="status-warning">API added</b></div>
+                    <div><span><Users size={16} /> Account totals and roles</span><b className="status-warning">API implemented</b></div>
+                    <div><span><Activity size={16} /> Create, edit, disable and reactivate</span><b className="status-warning">API implemented</b></div>
+                    <div><span><Clock3 size={16} /> Last login, password reset and audit history</span><b className="status-warning">API implemented</b></div>
                   </div>
-                  <p className="module-note">The Owner-only API can return staff totals and account activity. Creating, editing and disabling staff accounts will be added next.</p>
+                  <p className="module-note">The Owner-only API now supports staff creation, profile and role updates, disabling/reactivating accounts, temporary password resets and audit history. The interactive UI will connect after the secure login flow and protected token storage are implemented.</p>
                 </section>
                 <section className="panel status-panel">
                   <div className="panel-heading"><div><h2>Restaurant installations</h2><p>Count of restaurants using F DORA</p></div><span className="coming-tag">IN DEVELOPMENT</span></div>
