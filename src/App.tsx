@@ -531,7 +531,7 @@ type HistoricalBill = {
   subtotal:string; total_amount:string; amount_received:string; change_given:string;
   payment_method:string; cashier_name:string; paid_at:string;
 };
-type HistoricalReceipt = HistoricalBill & {items:BillLine[]};
+type HistoricalReceipt = HistoricalBill & {items:BillLine[];restaurant_name:string;restaurant_address:string;restaurant_phone:string;restaurant_email:string;receipt_footer:string};
 
 function BillHistory({token}:{token:string}) {
   const [bills,setBills]=useState<HistoricalBill[]>([]);
@@ -576,11 +576,13 @@ function BillHistory({token}:{token:string}) {
       {loading?<div className="staff-empty">Loading bill history…</div>:filtered.length===0?<div className="staff-empty">No paid bills match your search or date filters.</div>:<div className="bill-history-table-wrap"><table className="bill-history-table"><thead><tr><th>BILL</th><th>ORDER / SERVICE</th><th>PAID AT</th><th>CASHIER</th><th>TOTAL</th><th>PAYMENT</th><th></th></tr></thead><tbody>{filtered.map(b=><tr key={b.id}><td><b>#{b.bill_number}</b><small>Order #{b.order_number}</small></td><td>{b.order_type==="dine_in"?(b.table_number||"Dine-in"):"Takeaway"}</td><td>{date(b.paid_at)}</td><td>{b.cashier_name}</td><td><strong>Rs. {money(b.total_amount)}</strong></td><td><span className="history-paid-tag">{b.payment_method}</span></td><td><button className="history-view-button" onClick={()=>void openReceipt(b.id)} disabled={busy}>View receipt</button></td></tr>)}</tbody></table></div>}
     </section>
     {selected&&<section className="panel receipt-panel historical-receipt">
-      <div className="panel-heading"><div><h2>F DORA · PAYMENT RECEIPT</h2><p>Bill #{selected.bill_number} · Order #{selected.order_number}</p></div><span className="receipt-paid">PAID</span></div>
+      <div className="panel-heading"><div><h2>{selected.restaurant_name} · PAYMENT RECEIPT</h2><p>Bill #{selected.bill_number} · Order #{selected.order_number}</p></div><span className="receipt-paid">PAID</span></div>
+      {(selected.restaurant_address||selected.restaurant_phone||selected.restaurant_email)&&<div className="historical-receipt-meta"><span>{selected.restaurant_address}</span><span>{selected.restaurant_phone}</span><span>{selected.restaurant_email}</span></div>}
       <div className="historical-receipt-meta"><span>{selected.order_type==="dine_in"?(selected.table_number||"Dine-in"):"Takeaway"}</span><span>{date(selected.paid_at)}</span><span>Cashier: {selected.cashier_name}</span></div>
       <div className="bill-lines"><div className="bill-line bill-line-head"><span>Item</span><span>Qty</span><span>Unit price</span><span>Total</span></div>{selected.items.map((item,i)=><div className="bill-line" key={i}><span>{item.product_name}</span><span>{item.quantity}</span><span>{money(item.unit_price)}</span><b>{money(item.line_total)}</b></div>)}</div>
       <div className="receipt-summary"><div><span>Subtotal</span><b>Rs. {money(selected.subtotal)}</b></div><div><span>Total paid</span><b>Rs. {money(selected.total_amount)}</b></div><div><span>Payment method</span><b>{selected.payment_method}</b></div><div><span>Cash received</span><b>Rs. {money(selected.amount_received)}</b></div><div><span>Change</span><b>Rs. {money(selected.change_given)}</b></div></div>
       <div className="historical-receipt-actions"><button className="primary-button" onClick={()=>window.print()}>Print receipt</button><button className="filter-button" onClick={()=>setSelected(null)}>Close receipt</button></div>
+      <p className="receipt-business-footer">{selected.receipt_footer}</p>
       <small className="bill-footnote">Historical receipt · Original transaction · Read-only</small>
     </section>}
   </div>;
