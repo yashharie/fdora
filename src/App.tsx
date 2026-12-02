@@ -1,11 +1,125 @@
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
   Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users, Globe2, ShieldCheck
 } from "lucide-react";
 
-type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
+
+type AuthUser = { id: string; display_name: string; username: string; role: string };
+type AuthResult = { access_token: string; must_change_password: boolean; user: AuthUser };
+type SetupCredentials = { username: string; temporary_password: string; recovery_key: string; recovery_email: string; message: string; warning: string };
+const API_BASE = "http://127.0.0.1:8787";
+
+async function apiRequest<T>(path: string, body?: unknown, token?: string): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  if (!response.ok) {
+    if (response.status === 409) throw new Error("F DORA has already been initialized. Please log in.");
+    if (response.status === 401) throw new Error("The username, password or recovery key is incorrect.");
+    if (response.status === 403) throw new Error("This account is not allowed to perform this action.");
+    if (response.status === 423) throw new Error("This account is temporarily locked. Please wait 15 minutes.");
+    if (response.status === 503) throw new Error("The local database is not ready. Please restart F DORA.");
+    throw new Error(`Request failed (${response.status}). Check that the local F DORA service is running.`);
+  }
+  return response.json() as Promise<T>;
+}
+
+function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: AuthUser) => void }) {
+  const [screen, setScreen] = useState<"checking" | "setup" | "login" | "change" | "recover">("checking");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [credentials, setCredentials] = useState<SetupCredentials | null>(null);
+  const [pendingToken, setPendingToken] = useState("");
+  const [login, setLogin] = useState({ username: "owner", password: "" });
+  const [email, setEmail] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [recovery, setRecovery] = useState({ username: "owner", recovery_key: "" });
+
+  useEffect(() => {
+    apiRequest<{ initialized: boolean }>("/api/v1/auth/setup-status")
+      .then(result => setScreen(result.initialized ? "login" : "setup"))
+      .catch(err => { setError(err instanceof Error ? err.message : "Unable to connect to F DORA."); setScreen("login"); });
+  }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>, action: () => Promise<void>) {
+    event.preventDefault(); setBusy(true); setError("");
+    try { await action(); } catch (err) { setError(err instanceof Error ? err.message : "Something went wrong."); }
+    finally { setBusy(false); }
+  }
+
+  async function initialize() {
+    const result = await apiRequest<SetupCredentials>("/api/v1/auth/initialize", { recovery_email: email });
+    setCredentials(result);
+    setScreen("credentials");
+  }
+
+  async function signIn() {
+    const result = await apiRequest<AuthResult>("/api/v1/auth/login", login);
+    if (result.must_change_password) { setPendingToken(result.access_token); setScreen("change"); return; }
+    onAuthenticated(result.access_token, result.user);
+  }
+
+  async function updatePassword() {
+    if (newPassword.length < 12) throw new Error("Use at least 12 characters for your new password.");
+    if (newPassword !== confirmPassword) throw new Error("The new passwords do not match.");
+    await apiRequest<{ message: string }>("/api/v1/auth/change-password", { current_password: login.password, new_password: newPassword }, pendingToken);
+    setLogin(value => ({ ...value, password: newPassword }));
+    setNewPassword(""); setConfirmPassword(""); setPendingToken(""); setScreen("login");
+    setError("Password changed. Please sign in again with your new password.");
+  }
+
+  async function resetPassword() {
+    if (newPassword.length < 12) throw new Error("Use at least 12 characters for your new password.");
+    if (newPassword !== confirmPassword) throw new Error("The new passwords do not match.");
+    await apiRequest<{ message: string }>("/api/v1/auth/recover", { username: recovery.username, recovery_key: recovery.recovery_key, new_password: newPassword });
+    setLogin({ username: recovery.username, password: "" }); setNewPassword(""); setConfirmPassword(""); setScreen("login");
+    setError("Password reset successfully. Sign in with your new password.");
+  }
+
+  const field = (label: string, value: string, onChange: (value: string) => void, type = "text", placeholder = "") => (
+    <label className="auth-field"><span>{label}</span><input type={type} value={value} onChange={event => onChange(event.target.value)} placeholder={placeholder} required autoComplete={type === "password" ? "current-password" : "off"} /></label>
+  );
+
+  return <div className="auth-screen">
+    <section className="auth-card">
+      <div className="auth-brand"><span className="auth-brand-icon"><ChefHat size={27} /></span><div><b>F DORA</b><small>RESTAURANT POS</small></div></div>
+      {screen === "checking" ? <div className="auth-message">Connecting to your local restaurant system…</div> : null}
+      {screen === "setup" ? <>
+        <div className="auth-eyebrow">WELCOME TO F DORA</div><h1>Set up your restaurant</h1><p className="auth-description">Create the Owner account for this installation. This is a one-time setup and public registration is disabled.</p>
+        <form onSubmit={event => submit(event, initialize)}>{field("Owner recovery email", email, setEmail, "email", "you@example.com")}<button className="auth-submit" disabled={busy}>{busy ? "Setting up…" : "Create Owner account"}</button></form>
+      </> : null}
+      {screen === "credentials" && credentials ? <>
+        <div className="auth-eyebrow">SAVE THESE DETAILS</div><h1>Your Owner account is ready</h1><p className="auth-description">{credentials.message}</p>
+        <div className="credential-list"><div><small>USERNAME</small><b>{credentials.username}</b></div><div><small>TEMPORARY PASSWORD</small><b>{credentials.temporary_password}</b></div><div><small>OFFLINE RECOVERY KEY</small><b className="recovery-key">{credentials.recovery_key}</b></div><div><small>RECOVERY EMAIL</small><b>{credentials.recovery_email}</b></div></div>
+        <p className="auth-warning">{credentials.warning} Keep the recovery key somewhere safe and private. It cannot be displayed again.</p>
+        <button className="auth-submit" onClick={() => { setLogin({ username: credentials.username, password: credentials.temporary_password }); setScreen("login"); setCredentials(null); }}>Continue to sign in</button>
+      </> : null}
+      {screen === "login" ? <>
+        <div className="auth-eyebrow">SECURE SIGN IN</div><h1>Welcome back</h1><p className="auth-description">Sign in to your restaurant workspace.</p>
+        <form onSubmit={event => submit(event, signIn)}>{field("Username", login.username, value => setLogin(v => ({ ...v, username: value })), "text", "Enter username")}{field("Password", login.password, value => setLogin(v => ({ ...v, password: value })), "password", "Enter password")}<button className="auth-submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button></form>
+        <button className="auth-link" onClick={() => { setError(""); setScreen("recover"); }}>Forgot password? Use your offline recovery key</button>
+      </> : null}
+      {screen === "change" ? <>
+        <div className="auth-eyebrow">FIRST SIGN-IN SECURITY</div><h1>Change your password</h1><p className="auth-description">Your temporary password must be replaced before you can use F DORA.</p>
+        <form onSubmit={event => submit(event, updatePassword)}>{field("New password (minimum 12 characters)", newPassword, setNewPassword, "password", "Create a strong password")}{field("Confirm new password", confirmPassword, setConfirmPassword, "password", "Enter it again")}<button className="auth-submit" disabled={busy}>{busy ? "Updating…" : "Save new password"}</button></form>
+      </> : null}
+      {screen === "recover" ? <>
+        <div className="auth-eyebrow">OFFLINE ACCOUNT RECOVERY</div><h1>Reset your password</h1><p className="auth-description">Enter the recovery key saved during initial setup. This key can only be used once.</p>
+        <form onSubmit={event => submit(event, resetPassword)}>{field("Username", recovery.username, value => setRecovery(v => ({ ...v, username: value })))}{field("Recovery key", recovery.recovery_key, value => setRecovery(v => ({ ...v, recovery_key: value })), "text", "FDORA-…")}{field("New password (minimum 12 characters)", newPassword, setNewPassword, "password")}{field("Confirm new password", confirmPassword, setConfirmPassword, "password")}<button className="auth-submit" disabled={busy}>{busy ? "Resetting…" : "Reset password"}</button></form>
+        <button className="auth-link" onClick={() => { setError(""); setScreen("login"); }}>Back to sign in</button>
+      </> : null}
+      {error ? <div className={error.startsWith("Password") ? "auth-alert success" : "auth-alert"}>{error}</div> : null}
+      <div className="auth-footer"><span className="connection-dot" /> Local sign-in · Your credentials stay on this device</div>
+    </section>
+  </div>;
+}
+
+\ntype Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
 
 const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Dashboard", icon: LayoutDashboard },
@@ -48,7 +162,7 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <div className="connection"><span className="connection-dot" /><div><b>Preview mode</b><small>Sample data only</small></div></div>
-          <button className="profile"><div className="avatar">AD</div><div><b>Administrator</b><small>Owner account</small></div><ChevronDown size={16} /></button>
+          <button className="profile" onClick={() => setAuth(null)} title="Sign out"><div className="avatar">{auth.user.display_name.slice(0, 2).toUpperCase()}</div><div><b>{auth.user.display_name}</b><small>{auth.user.role} account</small></div><ChevronDown size={16} /></button>
         </div>
       </aside>
 
@@ -58,7 +172,7 @@ function App() {
           <div className="top-actions">
             <div className="date-chip"><Clock3 size={15} /> {new Date().toLocaleDateString("en-LK", { weekday: "long", day: "2-digit", month: "long", year: "numeric" })}</div>
             <button className="icon-button" aria-label="Notifications"><Bell size={18} /><i /></button>
-            <div className="top-avatar">AD</div>
+            <div className="top-avatar">{auth.user.display_name.slice(0, 2).toUpperCase()}</div>
           </div>
         </header>
 
