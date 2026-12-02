@@ -1316,6 +1316,7 @@ struct PaymentResponse {
     amount_received: String,
     change_given: String,
     payment_method: &'static str,
+    items: Vec<BillLineResponse>,
     message: &'static str,
 }
 
@@ -1391,6 +1392,10 @@ async fn pay_order_cash(
     ).bind(order_id).fetch_one(&mut *tx).await
       .map_err(|error| { tracing::error!(?error, "failed to calculate order total"); StatusCode::INTERNAL_SERVER_ERROR })?;
     if totals.1 == 0 { return Err(StatusCode::BAD_REQUEST); }
+    let receipt_items = sqlx::query_as::<_, BillLineResponse>(
+        "SELECT product_name_snapshot AS product_name, quantity::text AS quantity, unit_price_snapshot::numeric(12,2)::text AS unit_price, (quantity * unit_price_snapshot)::numeric(12,2)::text AS line_total FROM order_items WHERE order_id=$1 AND is_voided=FALSE ORDER BY added_at, id",
+    ).bind(order_id).fetch_all(&mut *tx).await
+      .map_err(|error| { tracing::error!(?error, "failed to load receipt items"); StatusCode::INTERNAL_SERVER_ERROR })?;
     let enough: bool = sqlx::query_scalar("SELECT $1::numeric >= $2::numeric")
         .bind(received).bind(&totals.0).fetch_one(&mut *tx).await
         .map_err(|error| { tracing::error!(?error, "cash amount comparison failed"); StatusCode::BAD_REQUEST })?;
@@ -1426,7 +1431,7 @@ async fn pay_order_cash(
     Ok((StatusCode::CREATED, Json(PaymentResponse {
         bill_id, bill_number, order_id, order_number: order.0, subtotal: totals.0.clone(),
         total_amount: totals.0, amount_received: received.to_string(), change_given: change,
-        payment_method: "cash", message: "Payment recorded and order closed. The dining table is now available.",
+        payment_method: "cash", items: receipt_items, message: "Payment recorded and order closed. The dining table is now available.",
     })))
 }
 
