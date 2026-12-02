@@ -47,7 +47,7 @@ jobs:
       - name: Validate PowerShell setup scripts
         shell: pwsh
         run: |
-          foreach ($script in @("scripts/setup-postgresql.ps1", "scripts/generate-windows-icon.ps1", "scripts/build-windows.ps1")) {
+          foreach ($script in @("scripts/setup-postgresql.ps1", "scripts/generate-windows-icon.ps1", "scripts/build-windows.ps1", "scripts/verify-backup.ps1", "scripts/restore-postgresql.ps1")) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile(
