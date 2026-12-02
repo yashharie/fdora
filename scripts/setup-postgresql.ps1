@@ -59,11 +59,16 @@ if ($services.Count -eq 0) {
     throw "A PostgreSQL Windows service was not found. Install PostgreSQL for Windows first, then run this setup again. The guided PostgreSQL installer will be added to the F DORA installer stage."
 }
 
-$runningService = $services | Where-Object { $_.Status -eq "Running" } | Select-Object -First 1
-if (-not $runningService) {
-    $service = $services | Select-Object -First 1
+if ($services.Count -gt 1) {
+    $names = ($services | ForEach-Object { $_.Name }) -join ", "
+    throw "Multiple PostgreSQL services were found ($names). Setup stopped rather than guessing which instance to use. Stop other instances or select one manually before retrying."
+}
+
+$service = $services[0]
+if ($service.Status -ne "Running") {
     Write-Host "Starting PostgreSQL service '$($service.Name)'..." -ForegroundColor Cyan
     Start-Service -Name $service.Name
+    $service = Get-Service -Name $service.Name
     $service.WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
 }
 
