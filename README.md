@@ -56,7 +56,7 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 - Repeated failed login attempts trigger a temporary account lockout.
 - The recovery email is captured during setup. Email-based verification/reset is planned but not yet connected to the email delivery service; offline recovery-key reset is implemented in the API.
 - The initial authentication API is implemented but has not yet been compiled or integration-tested. The desktop login/setup screens and OS-protected token storage are still pending.
-- Owner-only staff overview/list/create/update endpoints support staff account creation, role changes, disable/reactivate, last-login tracking and audit history. The interactive staff-management UI and end-to-end tests are pending.
+- Owner-only staff overview/list/create/update/password-reset endpoints support staff account creation, role changes, disable/reactivate, forced password reset, last-login tracking and audit history. The interactive staff-management UI and end-to-end tests are pending.
 - Each local database receives an anonymous installation UUID. It is not transmitted by default; cross-restaurant totals require a separate central registry service and explicit Owner opt-in.
 
 ## Main workflows
