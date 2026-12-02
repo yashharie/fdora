@@ -869,7 +869,13 @@ function Reports({ token }: { token: string }) {
       ...data.cash_sessions.map(x=>[x.business_date,x.opening_cash,x.cash_sales,x.cash_expenses,x.expected_closing_cash||"",x.actual_closing_cash||"",x.variance||"",x.closed_at||""]),[],
       ["Note",data.profit_note]
     ];
-    const csv=rows.map(row=>row.map(value=>'"'+String(value??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");
+    // Prevent spreadsheet formula injection when CSV cells contain user-controlled text.
+    const csvCell=(value:unknown)=>{
+      let text=String(value??"");
+      if(/^[\\s]*[=+\\-@]/.test(text))text="'"+text;
+      return '"'+text.replace(/"/g,'""')+'"';
+    };
+    const csv=rows.map(row=>row.map(csvCell).join(",")).join("\\r\\n");
     const blob=new Blob(["\uFEFF",csv],{type:"text/csv;charset=utf-8"});
     const url=URL.createObjectURL(blob);const link=document.createElement("a");
     link.href=url;link.download="fdora-report-"+data.from+"-to-"+data.to+".csv";link.click();URL.revokeObjectURL(url);
