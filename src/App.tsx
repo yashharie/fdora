@@ -2,10 +2,10 @@ import { useState } from "react";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
-  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet
+  Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users, Globe2
 } from "lucide-react";
 
-type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Settings";
+type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
 
 const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Dashboard", icon: LayoutDashboard },
@@ -15,6 +15,7 @@ const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Products", icon: Package },
   { label: "Expenses", icon: Wallet },
   { label: "Reports", icon: TrendingUp },
+  { label: "Staff & Usage", icon: Users },
   { label: "Settings", icon: Settings }
 ];
 
@@ -99,6 +100,30 @@ function App() {
               <div className="bottom-grid">
                 <section className="panel summary-panel"><div className="panel-heading"><div><h2>Today’s sales summary</h2><p>Sales split by order type</p></div><span className="period-tag">TODAY</span></div><div className="sales-summary"><div className="donut"><div><b>Rs. 48.2K</b><small>Total sales</small></div></div><div className="legend"><div><i className="legend-dot dine" /><span>Dine-in<small>24 orders</small></span><b>Rs. 34,600</b></div><div><i className="legend-dot take" /><span>Takeaway<small>12 orders</small></span><b>Rs. 13,650</b></div></div></div></section>
                 <section className="panel status-panel"><div className="panel-heading"><div><h2>System status</h2><p>Local services and connectivity</p></div><span className="live-tag preview-tag">PREVIEW</span></div><div className="system-list"><div><span><Activity size={16} /> Application</span><b className="status-warning">Preview only</b></div><div><span><CircleDollarSign size={16} /> Local database</span><b className="status-warning">Not connected</b></div><div><span><ChefHat size={16} /> Kitchen printer</span><b className="status-warning">Not configured</b></div></div></section>
+              </div>
+            </>
+          ) : active === "Staff & Usage" ? (
+            <>
+              <div className="preview-notice"><strong>Tracking foundation added</strong><span>These services are being connected to the Owner dashboard. No staff or installation information is sent to an external service by default.</span></div>
+              <div className="content-grid">
+                <section className="panel status-panel">
+                  <div className="panel-heading"><div><h2>Staff accounts</h2><p>People who can access this restaurant's POS</p></div><span className="coming-tag">API READY</span></div>
+                  <div className="system-list">
+                    <div><span><Users size={16} /> Account totals by role</span><b className="status-warning">UI pending</b></div>
+                    <div><span><Activity size={16} /> Active and disabled accounts</span><b className="status-warning">UI pending</b></div>
+                    <div><span><Clock3 size={16} /> Last successful login</span><b className="status-warning">API added</b></div>
+                  </div>
+                  <p className="module-note">The Owner-only API can return staff totals and account activity. Creating, editing and disabling staff accounts will be added next.</p>
+                </section>
+                <section className="panel status-panel">
+                  <div className="panel-heading"><div><h2>Restaurant installations</h2><p>Count of restaurants using F DORA</p></div><span className="coming-tag">IN DEVELOPMENT</span></div>
+                  <div className="system-list">
+                    <div><span><Globe2 size={16} /> Anonymous installation ID</span><b className="status-warning">Created locally</b></div>
+                    <div><span><ShieldCheck size={16} /> External sharing</span><b className="status-warning">Disabled</b></div>
+                    <div><span><Activity size={16} /> Central registry</span><b className="status-warning">Not connected</b></div>
+                  </div>
+                  <p className="module-note">A central registry is needed to count installations across different restaurants. The local POS will keep working without internet, and registration will require the Owner's permission.</p>
+                </section>
               </div>
             </>
           ) : (
