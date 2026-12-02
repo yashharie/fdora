@@ -3,9 +3,9 @@ use argon2::{
     Argon2,
 };
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{header::AUTHORIZATION, HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use rand::{distributions::Alphanumeric, Rng};
@@ -82,6 +82,36 @@ struct AdminUserResponse {
     is_active: bool,
     created_at: String,
     last_login_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateStaffRequest {
+    display_name: String,
+    username: String,
+    role: String,
+}
+
+#[derive(Serialize)]
+struct CreatedStaffResponse {
+    id: Uuid,
+    display_name: String,
+    username: String,
+    role: String,
+    temporary_password: String,
+    must_change_password: bool,
+    message: &'static str,
+}
+
+#[derive(Deserialize)]
+struct UpdateStaffRequest {
+    display_name: Option<String>,
+    role: Option<String>,
+    is_active: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct StaffMutationResponse {
+    message: &'static str,
 }
 
 #[derive(Serialize)]
@@ -535,6 +565,164 @@ async fn admin_list_users(
     Ok(Json(users))
 }
 
+async fn create_staff_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateStaffRequest>,
+) -> Result<(StatusCode, Json<CreatedStaffResponse>), StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let display_name = request.display_name.trim();
+    let username = request.username.trim().to_lowercase();
+    let role = request.role.trim().to_lowercase();
+
+    if display_name.is_empty() || display_name.len() > 120
+        || username.len() < 3 || username.len() > 80
+        || !username.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        || !matches!(role.as_str(), "cashier" | "waiter")
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE username = $1)")
+        .bind(&username)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to check staff username");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    if exists { return Err(StatusCode::CONFLICT); }
+
+    let temporary_password = random_secret(24);
+    let password_hash = hash_password(&temporary_password)?;
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin staff account creation");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (display_name, username, password_hash, role, is_active, must_change_password, created_by)          VALUES ($1, $2, $3, $4::user_role, TRUE, TRUE, $5) RETURNING id",
+    )
+    .bind(display_name)
+    .bind(&username)
+    .bind(password_hash)
+    .bind(&role)
+    .bind(owner.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to create staff account");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details)          VALUES ($1, 'staff.created', 'user', $2, $3)",
+    )
+    .bind(owner.id)
+    .bind(id)
+    .bind(serde_json::json!({"username": username, "role": role}))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to audit staff account creation");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        tracing::error!(?error, "failed to commit staff account creation");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok((StatusCode::CREATED, Json(CreatedStaffResponse {
+        id,
+        display_name: display_name.to_string(),
+        username,
+        role,
+        temporary_password,
+        must_change_password: true,
+        message: "Staff account created. Share the temporary password securely; it is shown only once.",
+    })))
+}
+
+async fn update_staff_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<Uuid>,
+    Json(request): Json<UpdateStaffRequest>,
+) -> Result<Json<StaffMutationResponse>, StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    if request.display_name.is_none() && request.role.is_none() && request.is_active.is_none() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let display_name = request.display_name.map(|value| {
+        let trimmed = value.trim().to_string();
+        if trimmed.is_empty() || trimmed.len() > 120 { None } else { Some(trimmed) }
+    }).transpose_option().ok_or(StatusCode::BAD_REQUEST)?;
+
+    let role = request.role.map(|value| value.trim().to_lowercase());
+    if role.as_deref().is_some_and(|value| !matches!(value, "cashier" | "waiter")) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if user_id == owner.id && request.is_active == Some(false) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin staff account update");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let target_role: Option<String> = sqlx::query_scalar(
+        "SELECT role::text FROM users WHERE id = $1 FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to find staff account");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let Some(target_role) = target_role else { return Err(StatusCode::NOT_FOUND) };
+    if target_role == "owner" { return Err(StatusCode::FORBIDDEN); }
+
+    sqlx::query(
+        "UPDATE users SET          display_name = COALESCE($1, display_name),          role = COALESCE($2::user_role, role),          is_active = COALESCE($3, is_active),          updated_at = NOW() WHERE id = $4",
+    )
+    .bind(display_name.clone())
+    .bind(role.clone())
+    .bind(request.is_active)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to update staff account");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details)          VALUES ($1, 'staff.updated', 'user', $2, $3)",
+    )
+    .bind(owner.id)
+    .bind(user_id)
+    .bind(serde_json::json!({
+        "display_name_changed": display_name.is_some(),
+        "role": role,
+        "is_active": request.is_active
+    }))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to audit staff account update");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        tracing::error!(?error, "failed to commit staff account update");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(StaffMutationResponse { message: "Staff account updated." }))
+}
+
 async fn list_categories(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -628,6 +816,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/tables", get(list_tables))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users))
+        .route("/api/v1/admin/users", post(create_staff_user))
+        .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
         .with_state(state)
         .layer(TraceLayer::new_for_http());
 
