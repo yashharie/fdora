@@ -199,6 +199,9 @@
 .settings-form input:focus,.settings-form textarea:focus{border-color:#bd665b}
 .settings-form textarea{resize:vertical;min-height:62px}
 .settings-wide{grid-column:1/-1}
+.settings-form .settings-check{display:flex;align-items:center;gap:9px;align-self:center;min-height:38px;color:#d7d4dc}
+.settings-form .settings-check input{width:15px;height:15px;accent-color:#ef5148}
+
 .settings-form-actions{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px}
 .settings-form-actions small{font-size:9px;color:#85838d}
 .backup-info-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:15px 0}
