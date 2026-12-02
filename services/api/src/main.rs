@@ -851,7 +851,7 @@ struct CreateCategoryRequest {
     sort_order: Option<i32>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, FromRow)]
 struct CreatedCategoryResponse {
     id: Uuid,
     name: String,
