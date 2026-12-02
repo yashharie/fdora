@@ -2,9 +2,13 @@
 node_modules/
 dist/
 *.local
+package-lock.json
+tsconfig.tsbuildinfo
 
 # Rust
 target/
+services/api/Cargo.lock
+src-tauri/Cargo.lock
 
 # Tauri
 src-tauri/target/

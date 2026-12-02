@@ -94,7 +94,7 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 
 ## Current status
 
-The latest report-export change adds a native Excel workbook with separate Summary, Daily Sales, Payments, Service, Expenses and Cash Closing sheets. The change is committed, but a successful CI run has not yet been confirmed; treat it as unverified until the repository workflow passes.
+The latest report-export change adds a native Excel workbook with separate Summary, Daily Sales, Payments, Service, Expenses and Cash Closing sheets. A stray text artifact in the export button row was fixed and the frontend build, Rust API check and Tauri desktop compile check now pass locally; CI status should still be confirmed on GitHub after pushing.
 
 | Area | Status |
 | --- | --- |

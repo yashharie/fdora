@@ -927,7 +927,8 @@ function Reports({ token }: { token: string }) {
         <button className="primary-button" disabled={loading}>{loading?"Loading…":"Apply filters"}</button>
       </form>
       <div className="reports-export-actions">
-        <button className="staff-quiet-button" onClick={exportCsv} disabled={!data}><Download size={14}/> Export for Excel (CSV)</button>\n        <button className="staff-quiet-button" onClick={exportXlsx} disabled={!data}><Download size={14}/> Export Excel (.xlsx)</button>
+        <button className="staff-quiet-button" onClick={exportCsv} disabled={!data}><Download size={14}/> Export for Excel (CSV)</button>
+        <button className="staff-quiet-button" onClick={exportXlsx} disabled={!data}><Download size={14}/> Export Excel (.xlsx)</button>
         <button className="staff-quiet-button" onClick={()=>window.print()} disabled={!data}><Printer size={14}/> Print / Save PDF</button>
       </div>
       <small className="bill-footnote">All reporting dates use Sri Lanka time (Asia/Colombo).</small>

@@ -34,4 +34,4 @@ Cash closing expected balance is opening cash plus cash sales minus active cash 
 - **CSV:** the exported UTF-8 CSV includes summary figures, daily sales, payment and service breakdowns, expenses, cash-session history, and the financial interpretation note. It can be opened in Excel.
 - **PDF:** use Print / Save PDF and choose the browser or Windows print dialog's Save as PDF option.
 
-The CSV export is Excel-compatible; it is not a native `.xlsx` workbook yet.
+The CSV export is Excel-compatible. A native `.xlsx` workbook export is also available from the reports screen, with separate Summary, Daily Sales, Payments, Service, Expenses and Cash Closing sheets.
