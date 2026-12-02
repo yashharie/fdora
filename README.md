@@ -27,7 +27,7 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 | Database | PostgreSQL |
 | Communication | Local HTTP/REST API |
 | Printing | Windows printer integration and ESC/POS where supported |
-| Reports | PDF and Excel |
+| Reports | Date-filtered JSON analytics, Excel-compatible CSV, print-to-PDF |
 | Distribution | Windows NSIS installer |
 
 PostgreSQL will run locally for the initial single-computer deployment. The API binds to `127.0.0.1` by default. Internet access is not required for local billing or LAN ordering.
@@ -97,15 +97,15 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Area | Status |
 | --- | --- |
 | Requirements and initial architecture | Documented |
-| Desktop shell and frontend | Initial UI and authentication/staff screens implemented |
+| Desktop shell and frontend | Authentication, staff, catalog, POS, orders, billing, expense, cash closing, reports and live dashboard screens implemented; end-to-end testing pending |
 | Rust API | Authentication, staff administration, audit and read-only catalog endpoints added; PostgreSQL integration tests pending |
 | Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
 | PostgreSQL schema | Migrations added and applied successfully in the PostgreSQL 17 CI integration job |
 | POS and order workflows | Initial dine-in/takeaway ordering, table management and additional kitchen tickets implemented; end-to-end testing pending |
 | Expense management | Category setup, cash/card/bank/other expense recording, optional receipt reference, date/search history and Owner-only reason-based cancellation with audit trail implemented; cash expenses are attached to the active register |
-| Cash register and daily closing | Opening float, session-linked cash sales and cash expenses, expected cash, actual count, variance, one session per Sri Lanka business date and audit trail implemented; integration testing pending |
+| Cash register and daily closing | Opening float, session-linked cash sales and cash expenses, expected cash, actual count, variance, one session per Sri Lanka business date and audit trail implemented; migration CI passed, physical drawer testing pending |
 | Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
-| Reports and email delivery | Not started; expense reporting integration is pending |
+| Reports and analytics | Date-filtered paid sales, daily totals, payment/service breakdowns, active expense categories, cash-session closing history, Excel-compatible CSV and print-to-PDF implemented; native `.xlsx` generation and scheduled email delivery pending |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
 | Guided PostgreSQL installation | Not started; EDB installer integration and secure unattended setup are being evaluated |
