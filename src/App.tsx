@@ -242,7 +242,7 @@ function StaffManagement({ token }: { token: string }) {
   </div>;
 }
 
-\nfunction App() {
+function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
   const [query, setQuery] = useState("");
