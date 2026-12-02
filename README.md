@@ -72,7 +72,7 @@ The desktop reads the local PostgreSQL connection string from Windows Credential
 
 ## Development
 
-Install Node.js and Rust on a Windows development machine. PostgreSQL must be installed locally. Run `scripts/setup-postgresql.ps1` after building the desktop app to configure the database and save its credential in Windows Credential Manager.
+Install Node.js and Rust on a Windows development machine. PostgreSQL must be installed locally for now. Run `scripts/setup-postgresql.ps1` after building the desktop app to configure the database and save its credential in Windows Credential Manager. Build the Windows installer with `./scripts/build-windows.ps1`; this generates the branded `.ico` asset before compiling Tauri.
 
 ```powershell
 npm install
@@ -100,14 +100,14 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Desktop shell and frontend | Initial UI and authentication/staff screens implemented |
 | Rust API | Authentication, staff administration, audit and read-only catalog endpoints added; PostgreSQL integration tests pending |
 | Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
-| PostgreSQL schema | Migrations added; execution and integration tests pending |
+| PostgreSQL schema | Migrations added and applied successfully in the PostgreSQL 17 CI integration job |
 | POS and order workflows | Not started |
 | Printing | Not started |
 | Reports and email delivery | Not started |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
-| Guided PostgreSQL installation | Not started |
-| Windows installer validation | Not started |
+| Guided PostgreSQL installation | Not started; EDB installer integration and secure unattended setup are being evaluated |
+| Windows installer validation | Build pipeline and icon generation added; Windows compile CI is being rechecked |
 
 ## License
 
