@@ -122,8 +122,8 @@ fdora/
 | Rust API | Health checks, first-run Owner setup, login sessions, password change/recovery, and authenticated read-only catalog endpoints added; build and integration tests pending |
 | PostgreSQL schema and migrations | Initial schema and migration added; review and integration tests pending |
 | Authentication | Initial API endpoints and database migration added; desktop screens, email recovery delivery, and production security review pending |
-| Staff usage tracking | Owner-only summary and staff-list API endpoints added; UI and staff account management pending |
-| Restaurant installation counting | Anonymous local installation ID added; central registry and opt-in registration not yet implemented |
+| Staff usage tracking | Owner-only summary/list API and a Staff & Usage preview page added; live data connection and account management pending |
+| Restaurant installation counting | Anonymous local installation ID and privacy-safe UI status added; central registry and opt-in registration not yet implemented |
 | Catalog API | Authenticated read-only endpoints added; management operations pending |
 | POS and order workflows | Not started |
 | Printing | Not started |
