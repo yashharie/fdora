@@ -37,3 +37,24 @@ jobs:
         uses: Swatinem/rust-cache@v2
       - name: Check API
         run: cargo check --manifest-path services/api/Cargo.toml
+
+  windows-desktop:
+    name: Windows desktop and Credential Manager compile check
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+      - name: Install frontend dependencies
+        run: npm install
+      - name: Build API resource for Tauri
+        run: cargo build --release --manifest-path services/api/Cargo.toml
+      - name: Check Windows desktop app
+        run: cargo check --manifest-path src-tauri/Cargo.toml
