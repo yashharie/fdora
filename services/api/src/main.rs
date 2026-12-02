@@ -1489,6 +1489,12 @@ async fn pay_order_cash(
     ).bind(order_id).fetch_one(&mut *tx).await
       .map_err(|error| { tracing::error!(?error, "failed to calculate order total"); StatusCode::INTERNAL_SERVER_ERROR })?;
     if totals.1 == 0 { return Err(StatusCode::BAD_REQUEST); }
+    let cash_session_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM cash_sessions WHERE closed_at IS NULL FOR UPDATE",
+    ).fetch_optional(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to lock active cash register for payment");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?.ok_or(StatusCode::CONFLICT)?;
     let receipt_items = sqlx::query_as::<_, BillLineResponse>(
         "SELECT product_name_snapshot AS product_name, quantity::text AS quantity, unit_price_snapshot::numeric(12,2)::text AS unit_price, (quantity * unit_price_snapshot)::numeric(12,2)::text AS line_total FROM order_items WHERE order_id=$1 AND is_voided=FALSE ORDER BY added_at, id",
     ).bind(order_id).fetch_all(&mut *tx).await
@@ -1508,8 +1514,8 @@ async fn pay_order_cash(
     ).bind(received).bind(&totals.0).fetch_one(&mut *tx).await
       .map_err(|error| { tracing::error!(?error, "failed to calculate cash change"); StatusCode::INTERNAL_SERVER_ERROR })?;
     sqlx::query(
-        "INSERT INTO payments(bill_id,method,amount,amount_received,change_given,recorded_by)          VALUES($1,'cash',$2::numeric,$3::numeric,$4::numeric,$5)",
-    ).bind(bill_id).bind(&totals.0).bind(received).bind(&change).bind(user.id)
+        "INSERT INTO payments(bill_id,method,amount,amount_received,change_given,recorded_by,cash_session_id)          VALUES($1,'cash',$2::numeric,$3::numeric,$4::numeric,$5,$6)",
+    ).bind(bill_id).bind(&totals.0).bind(received).bind(&change).bind(user.id).bind(cash_session_id)
       .execute(&mut *tx).await
       .map_err(|error| { tracing::error!(?error, "failed to record cash payment"); StatusCode::INTERNAL_SERVER_ERROR })?;
     sqlx::query("UPDATE orders SET status='completed', closed_at=NOW() WHERE id=$1")
@@ -1814,10 +1820,18 @@ async fn create_expense(
     })?;
     let category = category.ok_or(StatusCode::BAD_REQUEST)?;
     let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let cash_session_id: Option<Uuid> = if method == "cash" {
+        Some(sqlx::query_scalar(
+            "SELECT id FROM cash_sessions WHERE closed_at IS NULL FOR UPDATE",
+        ).fetch_optional(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to lock active cash register for expense");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?.ok_or(StatusCode::CONFLICT)?)
+    } else { None };
     let row = sqlx::query_as::<_, ExpenseResponse>(
-        "INSERT INTO expenses(category,description,amount,method,receipt_reference,recorded_by)          VALUES($1,$2,$3::numeric,$4::payment_method,$5,$6)          RETURNING id,expense_number,category,description,amount::numeric(12,2)::text AS amount,          method::text AS method,status::text AS status,receipt_reference,$7::text AS recorded_by,          recorded_at::text AS recorded_at,NULL::text AS cancelled_by,NULL::text AS cancelled_at,NULL::text AS cancellation_reason",
+        "INSERT INTO expenses(category,description,amount,method,receipt_reference,recorded_by,cash_session_id)          VALUES($1,$2,$3::numeric,$4::payment_method,$5,$6,$8)          RETURNING id,expense_number,category,description,amount::numeric(12,2)::text AS amount,          method::text AS method,status::text AS status,receipt_reference,$7::text AS recorded_by,          recorded_at::text AS recorded_at,NULL::text AS cancelled_by,NULL::text AS cancelled_at,NULL::text AS cancellation_reason",
     ).bind(&category).bind(description).bind(request.amount.trim()).bind(&method).bind(receipt).bind(user.id)
-      .bind(&user.display_name).fetch_one(&mut *tx).await.map_err(|error| {
+      .bind(&user.display_name).bind(cash_session_id).fetch_one(&mut *tx).await.map_err(|error| {
         tracing::error!(?error, "failed to record expense");
         StatusCode::INTERNAL_SERVER_ERROR
       })?;
