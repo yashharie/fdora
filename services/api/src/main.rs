@@ -259,6 +259,26 @@ async fn initialize(
     })))
 }
 
+async fn record_failed_login(db: &PgPool, username: &str) -> Result<(), StatusCode> {
+    sqlx::query(
+        "INSERT INTO auth_login_attempts (username, failed_attempts, locked_until, updated_at) \
+         VALUES ($1, 1, NULL, NOW()) \
+         ON CONFLICT (username) DO UPDATE SET \
+         failed_attempts = CASE WHEN auth_login_attempts.updated_at < NOW() - INTERVAL '15 minutes' THEN 1 ELSE auth_login_attempts.failed_attempts + 1 END, \
+         locked_until = CASE WHEN (CASE WHEN auth_login_attempts.updated_at < NOW() - INTERVAL '15 minutes' THEN 1 ELSE auth_login_attempts.failed_attempts + 1 END) >= 5 \
+             THEN NOW() + INTERVAL '15 minutes' ELSE NULL END, \
+         updated_at = NOW()",
+    )
+    .bind(username)
+    .execute(db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to record login attempt");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(())
+}
+
 async fn login(
     State(state): State<AppState>,
     Json(request): Json<LoginRequest>,
@@ -266,6 +286,20 @@ async fn login(
     let username = request.username.trim().to_lowercase();
     if username.is_empty() || request.password.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let locked: bool = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT locked_until > NOW() FROM auth_login_attempts WHERE username = $1), FALSE)",
+    )
+    .bind(&username)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to check login lockout");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    if locked {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
     }
 
     let user = sqlx::query_as::<_, AuthUser>(
@@ -280,10 +314,22 @@ async fn login(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    let Some(user) = user else { return Err(StatusCode::UNAUTHORIZED) };
+    let Some(user) = user else {
+        record_failed_login(&state.db, &username).await?;
+        return Err(StatusCode::UNAUTHORIZED);
+    };
     if !verify_password(&request.password, &user.password_hash) {
+        record_failed_login(&state.db, &username).await?;
         return Err(StatusCode::UNAUTHORIZED);
     }
+    sqlx::query("DELETE FROM auth_login_attempts WHERE username = $1")
+        .bind(&username)
+        .execute(&state.db)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to clear login attempts");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
 
     let token = Uuid::new_v4().to_string() + &random_secret(48);
     let token_hash = hash_secret(&token);
