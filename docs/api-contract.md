@@ -160,3 +160,10 @@ All fields are optional, but at least one must be supplied. Allowed roles are `c
 Returns the latest 100 audit events, including actor, action, affected entity, details and timestamp. Staff creation and updates are recorded in the same database transaction as the change.
 
 **Staff-management UI status:** The backend endpoints are implemented. The interactive staff management screen, temporary-password handoff UI, and end-to-end tests are still pending.
+
+
+### `POST /api/v1/admin/users/:user_id/reset-password`
+
+Owner-only reset for an active Cashier or Waiter account. No request body is required. The API generates a new random temporary password, marks the account as requiring a password change, revokes all of the user's active sessions, and returns the temporary password once. Owner accounts cannot be reset through this staff endpoint. The reset is recorded in the audit log.
+
+Disabling a staff account also revokes all active sessions in the same database transaction, so re-enabling the account does not restore old sessions.
