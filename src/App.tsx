@@ -1009,7 +1009,7 @@ function SettingsWorkspace({token}:{token:string}) {
         <div><b>Backup format</b><span>PostgreSQL custom archive (.dump)</span></div>
         <div><b>Database credentials</b><span>Read from the running local API environment; never displayed here</span></div>
       </div>
-      <div className="backup-warning"><b>Keep backups safe</b><p>Copy backup files to an encrypted external drive or trusted cloud storage. A backup stored only on this computer will not protect you if the drive fails.</p></div>
+      <div className="backup-warning"><b>Keep backups safe</b><p>Backup archives are not encrypted and contain sensitive business records and authentication hashes. Restrict access, and copy them to an encrypted external drive or trusted encrypted storage. A backup stored only on this computer will not protect you if the drive fails.</p></div>
       {confirmBackup?<div className="backup-confirm"><span>Create a new full database backup now?</span><button className="primary-button" onClick={createBackup} disabled={backingUp}>{backingUp?"Creating…":"Confirm backup"}</button><button className="staff-quiet-button" onClick={()=>setConfirmBackup(false)}>Cancel</button></div>:<button className="primary-button" onClick={()=>setConfirmBackup(true)} disabled={backingUp}>{backingUp?"Creating backup…":"Create database backup"}</button>}
       {backup&&<div className="backup-result"><b><Activity size={15}/> Latest backup created</b><span>{backup.filename}</span><small>{moneySize(backup.size_bytes)} · {new Date(backup.created_at_epoch*1000).toLocaleString("en-LK")}</small><code>{backup.path}</code></div>}
     </section>
