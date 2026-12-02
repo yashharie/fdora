@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
-  Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList,
+  Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList, ReceiptText,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
   Plus, Search, Settings, ShoppingBag, Table2, TrendingUp, Wallet, Users
 } from "lucide-react";
@@ -120,13 +120,14 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: 
   </div>;
 }
 
-type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
+type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Bill History" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
 
 const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Dashboard", icon: LayoutDashboard },
   { label: "Point of Sale", icon: ShoppingBag },
   { label: "Tables", icon: Table2 },
   { label: "Orders", icon: ClipboardList },
+  { label: "Bill History", icon: ReceiptText },
   { label: "Products", icon: Package },
   { label: "Expenses", icon: Wallet },
   { label: "Reports", icon: TrendingUp },
@@ -528,6 +529,67 @@ function OrderManagement({token,role}:{token:string;role:string}) {
   </div>;
 }
 
+
+type HistoricalBill = {
+  id:string; bill_number:number; order_number:number; order_type:string; table_number:string|null;
+  subtotal:string; total_amount:string; amount_received:string; change_given:string;
+  payment_method:string; cashier_name:string; paid_at:string;
+};
+type HistoricalReceipt = HistoricalBill & {items:BillLine[]};
+
+function BillHistory({token}:{token:string}) {
+  const [bills,setBills]=useState<HistoricalBill[]>([]);
+  const [selected,setSelected]=useState<HistoricalReceipt|null>(null);
+  const [search,setSearch]=useState("");
+  const [fromDate,setFromDate]=useState("");
+  const [toDate,setToDate]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  async function refresh(){
+    setLoading(true);setError("");
+    try{setBills(await apiRequest<HistoricalBill[]>("/api/v1/bills",undefined,token));}
+    catch(e){setError(e instanceof Error?e.message:"Could not load paid bill history.");}
+    finally{setLoading(false);}
+  }
+  useEffect(()=>{void refresh();},[token]);
+  async function openReceipt(id:string){
+    setBusy(true);setError("");
+    try{setSelected(await apiRequest<HistoricalReceipt>("/api/v1/bills/"+id,undefined,token));}
+    catch(e){setError(e instanceof Error?e.message:"Could not retrieve this receipt.");}
+    finally{setBusy(false);}
+  }
+  const filtered=bills.filter(b=>{
+    const haystack=[b.bill_number,b.order_number,b.cashier_name,b.order_type,b.table_number||"",b.payment_method].join(" ").toLowerCase();
+    const day=new Date(b.paid_at).toISOString().slice(0,10);
+    return haystack.includes(search.toLowerCase())&&(!fromDate||day>=fromDate)&&(!toDate||day<=toDate);
+  });
+  const money=(value:string)=>Number(value).toLocaleString("en-LK",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const date=(value:string)=>new Date(value).toLocaleString("en-LK",{dateStyle:"medium",timeStyle:"short"});
+  return <div className="bill-history-workspace">
+    <section className="panel bill-history-panel">
+      <div className="panel-heading"><div><h2>Paid bill history</h2><p>Find completed transactions and retrieve their original receipts.</p></div><button className="text-button" onClick={()=>void refresh()} disabled={loading}>Refresh ↻</button></div>
+      {error&&<div className="auth-alert">{error}</div>}
+      <div className="bill-history-tools">
+        <label className="bill-history-search"><Search size={15}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search bill, order, cashier or type…"/></label>
+        <label>From<input type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)}/></label>
+        <label>To<input type="date" value={toDate} onChange={e=>setToDate(e.target.value)}/></label>
+        <button className="filter-button" onClick={()=>{setSearch("");setFromDate("");setToDate("");}}>Clear filters</button>
+      </div>
+      <div className="bill-history-count">{loading?"Loading transactions…":`${filtered.length} of ${bills.length} paid bills · latest 500`}</div>
+      {loading?<div className="staff-empty">Loading bill history…</div>:filtered.length===0?<div className="staff-empty">No paid bills match your search or date filters.</div>:<div className="bill-history-table-wrap"><table className="bill-history-table"><thead><tr><th>BILL</th><th>ORDER / SERVICE</th><th>PAID AT</th><th>CASHIER</th><th>TOTAL</th><th>PAYMENT</th><th></th></tr></thead><tbody>{filtered.map(b=><tr key={b.id}><td><b>#{b.bill_number}</b><small>Order #{b.order_number}</small></td><td>{b.order_type==="dine_in"?(b.table_number||"Dine-in"):"Takeaway"}</td><td>{date(b.paid_at)}</td><td>{b.cashier_name}</td><td><strong>Rs. {money(b.total_amount)}</strong></td><td><span className="history-paid-tag">{b.payment_method}</span></td><td><button className="history-view-button" onClick={()=>void openReceipt(b.id)} disabled={busy}>View receipt</button></td></tr>)}</tbody></table></div>}
+    </section>
+    {selected&&<section className="panel receipt-panel historical-receipt">
+      <div className="panel-heading"><div><h2>F DORA · PAYMENT RECEIPT</h2><p>Bill #{selected.bill_number} · Order #{selected.order_number}</p></div><span className="receipt-paid">PAID</span></div>
+      <div className="historical-receipt-meta"><span>{selected.order_type==="dine_in"?(selected.table_number||"Dine-in"):"Takeaway"}</span><span>{date(selected.paid_at)}</span><span>Cashier: {selected.cashier_name}</span></div>
+      <div className="bill-lines"><div className="bill-line bill-line-head"><span>Item</span><span>Qty</span><span>Unit price</span><span>Total</span></div>{selected.items.map((item,i)=><div className="bill-line" key={i}><span>{item.product_name}</span><span>{item.quantity}</span><span>{money(item.unit_price)}</span><b>{money(item.line_total)}</b></div>)}</div>
+      <div className="receipt-summary"><div><span>Subtotal</span><b>Rs. {money(selected.subtotal)}</b></div><div><span>Total paid</span><b>Rs. {money(selected.total_amount)}</b></div><div><span>Payment method</span><b>{selected.payment_method}</b></div><div><span>Cash received</span><b>Rs. {money(selected.amount_received)}</b></div><div><span>Change</span><b>Rs. {money(selected.change_given)}</b></div></div>
+      <div className="historical-receipt-actions"><button className="primary-button" onClick={()=>window.print()}>Print receipt</button><button className="filter-button" onClick={()=>setSelected(null)}>Close receipt</button></div>
+      <small className="bill-footnote">Historical receipt · Original transaction · Read-only</small>
+    </section>}
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -544,7 +606,7 @@ function App() {
         </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list">
-          {navigation.filter(item => auth.user.role === "owner" || item.label !== "Staff & Usage").map(({ label, icon: Icon }) => (
+          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || item.label !== "Bill History")).map(({ label, icon: Icon }) => (
             <button key={label} className={active === label ? "nav-item active" : "nav-item"} onClick={() => setActive(label)}>
               <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
               {label === "Orders" && <i className="nav-count">4</i>}
@@ -573,7 +635,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
