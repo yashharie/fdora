@@ -48,9 +48,9 @@ cargo run
 The API runs on 127.0.0.1:8787 by default. It applies versioned SQLx migrations at startup. Check:
 
 - GET /health/live
-- GET /health/ready
+- GET /health/ready\n- GET /api/v1/categories\n- GET /api/v1/products\n- GET /api/v1/tables
 
-Do not change FDORA_API_HOST to 0.0.0.0 for LAN access until authentication, role-based authorization and network security have been implemented and tested.
+The catalog endpoints are currently read-only and unauthenticated. Do not change FDORA_API_HOST to 0.0.0.0 for LAN access until authentication, role-based authorization and network security have been implemented and tested. See [the initial API contract](api-contract.md) for response details.
 
 ## Current limitations
 
