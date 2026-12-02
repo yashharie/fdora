@@ -13,6 +13,60 @@ use std::{
 use tauri::{Manager, Runtime};
 
 struct ApiProcess(Mutex<Option<Child>>);
+#[cfg(windows)]
+fn read_database_url() -> Option<String> {
+    use keyring::Entry;
+    match Entry::new("F DORA", "postgresql-connection")
+        .and_then(|entry| entry.get_password())
+    {
+        Ok(value) if !value.trim().is_empty() => Some(value),
+        Ok(_) => None,
+        Err(error) => {
+            eprintln!("F DORA: database credential is not available in Windows Credential Manager: {error}");
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn read_database_url() -> Option<String> {
+    env::var("DATABASE_URL").ok()
+}
+
+#[cfg(windows)]
+fn handle_credential_setup_command() -> bool {
+    use std::io::Read;
+    if env::args().nth(1).as_deref() != Some("--store-db-credential") {
+        return false;
+    }
+
+    let mut connection_string = String::new();
+    if std::io::stdin().read_to_string(&mut connection_string).is_err()
+        || connection_string.trim().is_empty()
+    {
+        eprintln!("No database connection string was provided on standard input.");
+        std::process::exit(2);
+    }
+
+    match keyring::Entry::new("F DORA", "postgresql-connection")
+        .and_then(|entry| entry.set_password(connection_string.trim()))
+    {
+        Ok(()) => {
+            println!("F DORA database credentials were saved in Windows Credential Manager.");
+            true
+        }
+        Err(error) => {
+            eprintln!("Could not save F DORA database credentials: {error}");
+            std::process::exit(3);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn handle_credential_setup_command() -> bool {
+    false
+}
+
 
 fn find_api_executable<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     if let Ok(path) = env::var("FDORA_API_EXECUTABLE") {
@@ -66,10 +120,10 @@ fn wait_for_api(child: &mut Child) -> Result<(), String> {
 }
 
 fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child>, String> {
-    if env::var_os("DATABASE_URL").is_none() {
-        eprintln!("F DORA: DATABASE_URL is not configured; automatic API startup is deferred.");
+    let Some(database_url) = read_database_url() else {
+        eprintln!("F DORA: database credentials are not configured. Run scripts/setup-postgresql.ps1 once to connect the local database.");
         return Ok(None);
-    }
+    };
 
     let Some(executable) = find_api_executable(app) else {
         eprintln!("F DORA: fdora-api.exe was not found. Set FDORA_API_EXECUTABLE for development or bundle the API executable for release.");
@@ -78,6 +132,7 @@ fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child
 
     let mut command = Command::new(executable);
     command
+        .env("DATABASE_URL", database_url)
         .env("FDORA_API_HOST", "127.0.0.1")
         .env("FDORA_API_PORT", "8787");
 
@@ -101,6 +156,10 @@ fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child
 }
 
 fn main() {
+    if handle_credential_setup_command() {
+        return;
+    }
+
     tauri::Builder::default()
         .setup(|app| {
             let api_process = match start_local_api(app.handle()) {
