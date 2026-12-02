@@ -1575,11 +1575,7 @@ fn find_postgres_tool(name:&str)->Option<std::path::PathBuf>{
     None
 }
 
-async fn create_database_backup(
-    State(state):State<AppState>,
-    headers:HeaderMap,
-)->Result<Json<BackupCreated>,StatusCode>{
-    require_owner(&state,&headers).await?;
+fn perform_database_backup() -> Result<BackupCreated,StatusCode>{
     let pg_dump=find_postgres_tool("pg_dump").ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let (username,password,host,port,database)=database_connection_parts()?;
     let profile=env::var("USERPROFILE").or_else(|_|env::var("HOME")).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1619,8 +1615,22 @@ async fn create_database_backup(
     }
     let metadata=std::fs::metadata(&path).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     if metadata.len()==0 {let _=std::fs::remove_file(&path);return Err(StatusCode::INTERNAL_SERVER_ERROR);}
-    Ok(Json(BackupCreated{filename,path:path.to_string_lossy().into_owned(),size_bytes:metadata.len(),created_at_epoch:epoch}))
+    Ok(BackupCreated{filename,path:path.to_string_lossy().into_owned(),size_bytes:metadata.len(),created_at_epoch:epoch})
 }
+
+async fn create_database_backup(
+    State(state):State<AppState>,
+    headers:HeaderMap,
+)->Result<Json<BackupCreated>,StatusCode>{
+    require_owner(&state,&headers).await?;
+    let backup=tokio::task::spawn_blocking(perform_database_backup).await
+        .map_err(|error|{
+            tracing::error!(?error,"backup worker failed");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })??;
+    Ok(Json(backup))
+}
+
 
 async fn reports(
     State(state): State<AppState>,
