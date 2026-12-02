@@ -41,7 +41,6 @@ fn read_database_url() -> Option<String> {
 
 #[cfg(windows)]
 fn handle_credential_setup_command() -> bool {
-    use std::io::Read;
     if env::args().nth(1).as_deref() != Some("--store-db-credential") {
         return false;
     }
@@ -127,7 +126,7 @@ fn wait_for_api(child: &mut Child) -> Result<(), String> {
 
 fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child>, String> {
     let Some(database_url) = read_database_url() else {
-        eprintln!("F DORA: database credentials are not configured. Run scripts/setup-postgresql.ps1 once to connect the local database.");
+        eprintln!("F DORA: database credentials are not configured. Run scripts/setup-postgresql.ps1 once to connect an existing local PostgreSQL installation.");
         return Ok(None);
     };
 
