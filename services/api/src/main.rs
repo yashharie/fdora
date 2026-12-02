@@ -1554,6 +1554,172 @@ async fn list_tables(
     Ok(Json(rows))
 }
 
+
+#[derive(Serialize, FromRow)]
+struct ExpenseCategoryResponse { id: Uuid, name: String }
+
+#[derive(Deserialize)]
+struct CreateExpenseCategoryRequest { name: String }
+
+#[derive(Deserialize)]
+struct CreateExpenseRequest {
+    category_id: Uuid,
+    description: String,
+    amount: String,
+    method: Option<String>,
+    receipt_reference: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CancelExpenseRequest { reason: String }
+
+#[derive(Serialize, FromRow)]
+struct ExpenseResponse {
+    id: Uuid,
+    expense_number: i64,
+    category: String,
+    description: String,
+    amount: String,
+    method: String,
+    status: String,
+    receipt_reference: Option<String>,
+    recorded_by: String,
+    recorded_at: String,
+    cancelled_by: Option<String>,
+    cancelled_at: Option<String>,
+    cancellation_reason: Option<String>,
+}
+
+async fn list_expense_categories(
+    State(state): State<AppState>, headers: HeaderMap,
+) -> Result<Json<Vec<ExpenseCategoryResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
+    let rows = sqlx::query_as::<_, ExpenseCategoryResponse>(
+        "SELECT id, name FROM expense_categories WHERE is_active=TRUE ORDER BY name",
+    ).fetch_all(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to list expense categories");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(rows))
+}
+
+async fn create_expense_category(
+    State(state): State<AppState>, headers: HeaderMap,
+    Json(request): Json<CreateExpenseCategoryRequest>,
+) -> Result<(StatusCode, Json<ExpenseCategoryResponse>), StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let name = request.name.trim();
+    if name.is_empty() || name.len() > 80 { return Err(StatusCode::BAD_REQUEST); }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let row = sqlx::query_as::<_, ExpenseCategoryResponse>(
+        "INSERT INTO expense_categories(name) VALUES($1) RETURNING id,name",
+    ).bind(name).fetch_one(&mut *tx).await.map_err(|error| {
+        if error.to_string().to_lowercase().contains("unique") { StatusCode::CONFLICT }
+        else { tracing::error!(?error, "failed to create expense category"); StatusCode::INTERNAL_SERVER_ERROR }
+    })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'expense_category.created','expense_category',$2,$3)")
+        .bind(owner.id).bind(row.id).bind(serde_json::json!({"name":row.name}))
+        .execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to audit expense category");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn list_expenses(
+    State(state): State<AppState>, headers: HeaderMap,
+) -> Result<Json<Vec<ExpenseResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let rows = sqlx::query_as::<_, ExpenseResponse>(
+        "SELECT e.id,e.expense_number,e.category,e.description,e.amount::numeric(12,2)::text AS amount,          e.method::text AS method,e.status::text AS status,e.receipt_reference,          u.display_name AS recorded_by,e.recorded_at::text AS recorded_at,          cu.display_name AS cancelled_by,e.cancelled_at::text AS cancelled_at,e.cancellation_reason          FROM expenses e JOIN users u ON u.id=e.recorded_by LEFT JOIN users cu ON cu.id=e.cancelled_by          ORDER BY e.recorded_at DESC,e.expense_number DESC LIMIT 1000",
+    ).fetch_all(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "failed to list expenses");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(rows))
+}
+
+async fn create_expense(
+    State(state): State<AppState>, headers: HeaderMap,
+    Json(request): Json<CreateExpenseRequest>,
+) -> Result<(StatusCode, Json<ExpenseResponse>), StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let description = request.description.trim();
+    if description.is_empty() || description.len() > 1000 || !valid_cash_amount(&request.amount) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let amount = request.amount.trim().parse::<f64>().map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !amount.is_finite() || amount <= 0.0 { return Err(StatusCode::BAD_REQUEST); }
+    let method = request.method.as_deref().unwrap_or("cash").trim().to_lowercase();
+    if !matches!(method.as_str(), "cash"|"card"|"bank_transfer"|"other") { return Err(StatusCode::BAD_REQUEST); }
+    let receipt = request.receipt_reference.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    if receipt.is_some_and(|v| v.len() > 160) { return Err(StatusCode::BAD_REQUEST); }
+    let category: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM expense_categories WHERE id=$1 AND is_active=TRUE",
+    ).bind(request.category_id).fetch_optional(&state.db).await.map_err(|error| {
+        tracing::error!(?error, "expense category lookup failed");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let category = category.ok_or(StatusCode::BAD_REQUEST)?;
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let row = sqlx::query_as::<_, ExpenseResponse>(
+        "INSERT INTO expenses(category,description,amount,method,receipt_reference,recorded_by)          VALUES($1,$2,$3::numeric,$4::payment_method,$5,$6)          RETURNING id,expense_number,category,description,amount::numeric(12,2)::text AS amount,          method::text AS method,status::text AS status,receipt_reference,$7::text AS recorded_by,          recorded_at::text AS recorded_at,NULL::text AS cancelled_by,NULL::text AS cancelled_at,NULL::text AS cancellation_reason",
+    ).bind(&category).bind(description).bind(request.amount.trim()).bind(&method).bind(receipt).bind(user.id)
+      .bind(&user.display_name).fetch_one(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to record expense");
+        StatusCode::INTERNAL_SERVER_ERROR
+      })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'expense.recorded','expense',$2,$3)")
+        .bind(user.id).bind(row.id).bind(serde_json::json!({
+            "expense_number":row.expense_number,"category":row.category,"amount":row.amount,
+            "method":row.method,"receipt_reference":row.receipt_reference
+        })).execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to audit expense");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn cancel_expense(
+    State(state): State<AppState>, headers: HeaderMap, Path(expense_id): Path<Uuid>,
+    Json(request): Json<CancelExpenseRequest>,
+) -> Result<Json<MessageResponse>, StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let reason = request.reason.trim();
+    if reason.len() < 5 || reason.len() > 500 { return Err(StatusCode::BAD_REQUEST); }
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status::text FROM expenses WHERE id=$1 FOR UPDATE",
+    ).bind(expense_id).fetch_optional(&mut *tx).await.map_err(|error| {
+        tracing::error!(?error, "failed to lock expense for cancellation");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let status = status.ok_or(StatusCode::NOT_FOUND)?;
+    if status != "active" { return Err(StatusCode::CONFLICT); }
+    sqlx::query("UPDATE expenses SET status='cancelled',cancelled_by=$1,cancelled_at=NOW(),cancellation_reason=$2 WHERE id=$3")
+        .bind(owner.id).bind(reason).bind(expense_id).execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to cancel expense");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES($1,'expense.cancelled','expense',$2,$3)")
+        .bind(owner.id).bind(expense_id).bind(serde_json::json!({"reason":reason}))
+        .execute(&mut *tx).await.map_err(|error| {
+            tracing::error!(?error, "failed to audit expense cancellation");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(MessageResponse { message: "Expense cancelled and audit record saved." }))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -1593,6 +1759,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/orders/:order_id/pay", post(pay_order_cash))
         .route("/api/v1/bills", get(list_bill_history))
         .route("/api/v1/bills/:bill_id", get(get_bill_receipt))
+        .route("/api/v1/expense-categories", get(list_expense_categories).post(create_expense_category))
+        .route("/api/v1/expenses", get(list_expenses).post(create_expense))
+        .route("/api/v1/expenses/:expense_id/cancel", post(cancel_expense))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
