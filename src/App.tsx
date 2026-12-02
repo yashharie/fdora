@@ -590,6 +590,126 @@ function BillHistory({token}:{token:string}) {
   </div>;
 }
 
+
+type ExpenseCategory = { id: string; name: string };
+type ExpenseRecord = {
+  id: string; expense_number: number; category: string; description: string; amount: string;
+  method: string; status: string; receipt_reference: string | null; recorded_by: string;
+  recorded_at: string; cancelled_by: string | null; cancelled_at: string | null;
+  cancellation_reason: string | null;
+};
+
+function ExpenseManagement({ token, role }: { token: string; role: string }) {
+  const [categories,setCategories]=useState<ExpenseCategory[]>([]);
+  const [expenses,setExpenses]=useState<ExpenseRecord[]>([]);
+  const [categoryId,setCategoryId]=useState("");
+  const [description,setDescription]=useState("");
+  const [amount,setAmount]=useState("");
+  const [method,setMethod]=useState("cash");
+  const [reference,setReference]=useState("");
+  const [newCategory,setNewCategory]=useState("");
+  const [search,setSearch]=useState("");
+  const [fromDate,setFromDate]=useState("");
+  const [toDate,setToDate]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const isOwner=role==="owner";
+  const canRecord=isOwner||role==="cashier";
+
+  async function refresh() {
+    setLoading(true);setError("");
+    try {
+      const [nextCategories,nextExpenses]=await Promise.all([
+        apiRequest<ExpenseCategory[]>("/api/v1/expense-categories",undefined,token),
+        apiRequest<ExpenseRecord[]>("/api/v1/expenses",undefined,token)
+      ]);
+      setCategories(nextCategories);setExpenses(nextExpenses);
+      setCategoryId(current=>current||nextCategories[0]?.id||"");
+    } catch(e) { setError(e instanceof Error?e.message:"Unable to load expenses."); }
+    finally { setLoading(false); }
+  }
+  useEffect(()=>{void refresh();},[token]);
+
+  async function recordExpense(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();setBusy(true);setError("");setNotice("");
+    try {
+      await apiRequest<ExpenseRecord>("/api/v1/expenses",{
+        category_id:categoryId,description,amount,method,receipt_reference:reference
+      },token);
+      setDescription("");setAmount("");setReference("");
+      setNotice("Expense recorded successfully.");await refresh();
+    } catch(e) { setError(e instanceof Error?e.message:"Could not record this expense."); }
+    finally { setBusy(false); }
+  }
+  async function addCategory(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();setBusy(true);setError("");setNotice("");
+    try {
+      const created=await apiRequest<ExpenseCategory>("/api/v1/expense-categories",{name:newCategory},token);
+      setCategories(current=>[...current,created].sort((a,b)=>a.name.localeCompare(b.name)));
+      setCategoryId(created.id);setNewCategory("");setNotice("Expense category created.");
+    } catch(e) { setError(e instanceof Error?e.message:"Could not create category."); }
+    finally { setBusy(false); }
+  }
+  async function cancelExpense(expense:ExpenseRecord) {
+    const reason=window.prompt("Enter the reason for cancelling expense #"+expense.expense_number+":");
+    if(reason===null)return;
+    if(reason.trim().length<5){setError("Please enter a cancellation reason of at least 5 characters.");return;}
+    setBusy(true);setError("");setNotice("");
+    try {
+      await apiRequest<{message:string}>("/api/v1/expenses/"+expense.id+"/cancel",{reason},token);
+      setNotice("Expense #"+expense.expense_number+" cancelled.");await refresh();
+    } catch(e) { setError(e instanceof Error?e.message:"Could not cancel this expense."); }
+    finally { setBusy(false); }
+  }
+
+  const money=(value:string)=>Number(value).toLocaleString("en-LK",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const date=(value:string)=>new Date(value).toLocaleString("en-LK",{dateStyle:"medium",timeStyle:"short"});
+  const filtered=expenses.filter(e=>{
+    const day=new Date(e.recorded_at).toISOString().slice(0,10);
+    const haystack=[e.expense_number,e.category,e.description,e.method,e.recorded_by,e.status,e.receipt_reference||""].join(" ").toLowerCase();
+    return haystack.includes(search.toLowerCase())&&(!fromDate||day>=fromDate)&&(!toDate||day<=toDate);
+  });
+  const activeTotal=expenses.filter(e=>e.status==="active").reduce((sum,e)=>sum+Number(e.amount),0);
+  return <div className="expense-workspace">
+    <section className="expense-summary">
+      <article><span>Active expenses</span><b>{expenses.filter(e=>e.status==="active").length}</b></article>
+      <article><span>Active expense total</span><b>Rs. {activeTotal.toLocaleString("en-LK",{minimumFractionDigits:2})}</b></article>
+      <article><span>Cancelled records</span><b>{expenses.filter(e=>e.status==="cancelled").length}</b></article>
+    </section>
+    {error&&<div className="staff-alert error">{error}</div>}
+    {notice&&<div className="staff-alert success">{notice}</div>}
+    {canRecord&&<section className="panel expense-form-panel">
+      <div className="panel-heading"><div><h2>Record an expense</h2><p>Record restaurant spending with a category and payment method.</p></div></div>
+      <form className="expense-form" onSubmit={recordExpense}>
+        <label>Category<select required value={categoryId} onChange={e=>setCategoryId(e.target.value)}><option value="">Select category</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label>Description<input required maxLength={1000} value={description} onChange={e=>setDescription(e.target.value)} placeholder="e.g. Vegetables for today's preparation"/></label>
+        <label>Amount (LKR)<input required inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,2})?" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0.00"/></label>
+        <label>Payment method<select value={method} onChange={e=>setMethod(e.target.value)}><option value="cash">Cash</option><option value="card">Card</option><option value="bank_transfer">Bank transfer</option><option value="other">Other</option></select></label>
+        <label>Receipt reference <span className="optional-label">(optional)</span><input maxLength={160} value={reference} onChange={e=>setReference(e.target.value)} placeholder="Receipt / invoice number"/></label>
+        <button className="primary-button" disabled={busy||!categoryId}>{busy?"Saving…":"Record expense"}</button>
+      </form>
+      {isOwner&&<form className="expense-category-form" onSubmit={addCategory}>
+        <label>Add a category<input required maxLength={80} value={newCategory} onChange={e=>setNewCategory(e.target.value)} placeholder="e.g. Utilities"/></label>
+        <button className="filter-button" disabled={busy||!newCategory.trim()}>Add category</button>
+      </form>}
+    </section>}
+    <section className="panel expense-history-panel">
+      <div className="panel-heading"><div><h2>Expense history</h2><p>Review recorded spending and cancellation details.</p></div><button className="text-button" onClick={()=>void refresh()} disabled={loading}>Refresh ↻</button></div>
+      <div className="bill-history-tools">
+        <label className="bill-history-search"><Search size={15}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search category, description, recorder…"/></label>
+        <label>From<input type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)}/></label>
+        <label>To<input type="date" value={toDate} onChange={e=>setToDate(e.target.value)}/></label>
+        <button className="filter-button" onClick={()=>{setSearch("");setFromDate("");setToDate("");}}>Clear filters</button>
+      </div>
+      <div className="bill-history-count">{loading?"Loading expenses…":filtered.length+" of "+expenses.length+" expense records"}</div>
+      {loading?<div className="staff-empty">Loading expenses…</div>:filtered.length===0?<div className="staff-empty">No expenses match your search or date filters.</div>:<div className="bill-history-table-wrap"><table className="bill-history-table expense-table"><thead><tr><th>EXPENSE</th><th>CATEGORY / DESCRIPTION</th><th>RECORDED AT</th><th>RECORDED BY</th><th>METHOD</th><th>AMOUNT</th><th>STATUS</th><th></th></tr></thead><tbody>{filtered.map(e=><tr key={e.id}><td><b>#{e.expense_number}</b>{e.receipt_reference&&<small>Ref: {e.receipt_reference}</small>}</td><td><b>{e.category}</b><small>{e.description}</small>{e.cancellation_reason&&<small className="expense-cancel-reason">Reason: {e.cancellation_reason}</small>}</td><td>{date(e.recorded_at)}</td><td>{e.recorded_by}</td><td>{e.method.replace("_"," ")}</td><td><strong>Rs. {money(e.amount)}</strong></td><td><span className={e.status==="active"?"history-paid-tag":"expense-cancelled-tag"}>{e.status}</span></td><td>{isOwner&&e.status==="active"?<button className="history-view-button" disabled={busy} onClick={()=>void cancelExpense(e)}>Cancel</button>:null}</td></tr>)}</tbody></table></div>}
+      <small className="bill-footnote">Expense cancellation is Owner-only and requires a reason. Cancelled records remain in history for audit purposes.</small>
+    </section>
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -606,7 +726,7 @@ function App() {
         </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list">
-          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || item.label !== "Bill History")).map(({ label, icon: Icon }) => (
+          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses"))).map(({ label, icon: Icon }) => (
             <button key={label} className={active === label ? "nav-item active" : "nav-item"} onClick={() => setActive(label)}>
               <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
               {label === "Orders" && <i className="nav-count">4</i>}
@@ -635,7 +755,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
