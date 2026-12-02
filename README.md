@@ -6,9 +6,9 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 
 ## Goals
 
-- Simple dine-in and takeaway billing.
-- Table, active-order and kitchen-ticket management.
-- Customer receipts, payments and bill history.
+- Dine-in and takeaway order entry with table and active-order management.
+- Initial and additional kitchen tickets for new order items.
+- Cash billing with a bill preview, full-payment validation, change calculation and itemized receipt.
 - Product and category management (no ingredient-level inventory).
 - Expense recording, cash closing and financial reports.
 - Daily PDF/Excel reports with configurable email delivery.
@@ -101,8 +101,8 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Rust API | Authentication, staff administration, audit and read-only catalog endpoints added; PostgreSQL integration tests pending |
 | Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
 | PostgreSQL schema | Migrations added and applied successfully in the PostgreSQL 17 CI integration job |
-| POS and order workflows | Not started |
-| Printing | Not started |
+| POS and order workflows | Initial dine-in/takeaway ordering, table management and additional kitchen tickets implemented; end-to-end testing pending |
+| Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure and itemized receipt preview implemented; hardware printing/reprints pending |
 | Reports and email delivery | Not started |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
