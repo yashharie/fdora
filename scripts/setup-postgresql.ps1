@@ -106,11 +106,13 @@ try {
         throw "A database named 'fdora' already exists on this PostgreSQL server. F DORA has not modified it. Back it up and review its contents/ownership before proceeding; use a dedicated clean PostgreSQL instance or have an administrator provision a fresh F DORA database."
     }
 
+    $existingRole = Invoke-PsqlWithInput -PsqlPath $psqlPath -Database "postgres" -AdminUser $PostgresAdminUser -ServerPort $Port -Sql "SELECT rolname FROM pg_roles WHERE rolname = 'fdora_app';" -AdminPassword $adminPassword
+    if (-not [string]::IsNullOrWhiteSpace($existingRole.Trim())) {
+        throw "A PostgreSQL role named 'fdora_app' already exists. F DORA has not changed its password or permissions. Ask an administrator to review that role before retrying."
+    }
+
     $bootstrapSql = @"
-SELECT format('CREATE ROLE fdora_app LOGIN PASSWORD %L', '$sqlPassword')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fdora_app')
-\gexec
-ALTER ROLE fdora_app WITH LOGIN PASSWORD '$sqlPassword';
+CREATE ROLE fdora_app LOGIN PASSWORD '$sqlPassword';
 CREATE DATABASE fdora OWNER fdora_app;
 GRANT ALL PRIVILEGES ON DATABASE fdora TO fdora_app;
 "@
