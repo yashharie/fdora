@@ -983,7 +983,7 @@ function SettingsWorkspace({token}:{token:string}) {
     event.preventDefault();setSavingEmail(true);setError("");setMessage("");
     try{
       const saved=await apiRequest<EmailDeliverySettings>("/api/v1/settings/email-delivery",emailSettings,token,"PATCH");
-      setEmailSettings(saved);setMessage("SMTP connection details and daily schedule saved. SMTP password storage, connection testing and background delivery are still being implemented.");
+      setEmailSettings(saved);setMessage("SMTP connection details and daily schedule saved. Connection testing and background delivery are not active yet.");
     }catch(e){setError(e instanceof Error?e.message:"Could not save daily email settings.");}
     finally{setSavingEmail(false);}
   }
@@ -1037,7 +1037,7 @@ function SettingsWorkspace({token}:{token:string}) {
         <label className="settings-wide">SMTP password<input type="password" value={smtpPassword} onChange={e=>setSmtpPassword(e.target.value)} autoComplete="new-password" maxLength={4096} placeholder="Enter mailbox or app password"/></label>
         <div className="settings-form-actions"><small>Password is sent only to the desktop's secure credential command and saved for the current Windows user.</small><button type="button" className="primary-button" disabled={savingSmtpPassword||!smtpPassword} onClick={saveSmtpPassword}>{savingSmtpPassword?"Saving securely…":"Save SMTP password securely"}</button></div>
       </div>
-      <div className="backup-warning"><b>Email delivery is not yet live</b><p>These are connection details only. Do not enter your SMTP password here. The SMTP password can now be saved separately in Windows Credential Manager for the current Windows user. Connection testing, PDF/XLSX attachments and the Windows background delivery worker are not active yet. Do not rely on this setting to send reports.</p></div>
+      <div className="backup-warning"><b>Email delivery is not yet live</b><p>These are connection details only. The SMTP password can be saved separately in Windows Credential Manager for the current Windows user. Connection testing, PDF/XLSX attachments and the Windows background delivery worker are not active yet. Do not rely on this setting to send reports.</p></div>
       <div className="panel-heading"><div><h3>Recent delivery history</h3><p>Latest 50 queued report jobs.</p></div></div>
       {emailJobs.length===0?<div className="staff-empty">No report delivery jobs yet.</div>:<div className="staff-table-wrap"><table className="staff-table"><thead><tr><th>Business date</th><th>Recipient</th><th>Status</th><th>Attempts</th><th>Last error</th></tr></thead><tbody>{emailJobs.map(job=><tr key={job.id}><td>{job.business_date}</td><td>{job.recipient_email}</td><td><span className="role-pill">{job.status}</span></td><td>{job.attempt_count}</td><td>{job.last_error||"—"}</td></tr>)}</tbody></table></div>}
     </section>
