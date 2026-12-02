@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList, ReceiptText,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
@@ -136,12 +136,7 @@ const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Settings", icon: Settings }
 ];
 
-const recentOrders = [
-  { id: "#FD-1048", type: "Dine-in", table: "Table 04", items: "Chicken Kottu, Lime Juice", total: "Rs. 2,450.00", status: "Preparing", time: "09:42 AM" },
-  { id: "#FD-1047", type: "Takeaway", table: "Takeaway", items: "Egg Rice, Water", total: "Rs. 1,350.00", status: "Ready", time: "09:28 AM" },
-  { id: "#FD-1046", type: "Dine-in", table: "Table 02", items: "Seafood Fried Rice", total: "Rs. 2,800.00", status: "Served", time: "09:14 AM" },
-  { id: "#FD-1045", type: "Dine-in", table: "Table 07", items: "Cheese Kottu, Iced Coffee", total: "Rs. 2,100.00", status: "Preparing", time: "08:56 AM" }
-];
+
 
 
 type StaffUser = { id: string; display_name: string; username: string; role: "owner" | "cashier" | "waiter"; is_active: boolean; created_at: string; last_login_at: string | null };
@@ -979,9 +974,45 @@ function Dashboard({token,onNavigate}:{token:string;onNavigate:(section:Section)
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
-  const [query, setQuery] = useState("");
 
   if (!auth) return <AuthGate onAuthenticated={(token, user) => setAuth({ token, user })} />;
+
+  let sectionContent: ReactNode;
+  switch (active) {
+    case "Staff & Usage":
+      sectionContent = auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : null;
+      break;
+    case "Products":
+      sectionContent = <ProductManagement token={auth.token} role={auth.user.role} />;
+      break;
+    case "Point of Sale":
+      sectionContent = <PointOfSale token={auth.token} />;
+      break;
+    case "Tables":
+      sectionContent = <TableManagement token={auth.token} role={auth.user.role} />;
+      break;
+    case "Orders":
+      sectionContent = <OrderManagement token={auth.token} role={auth.user.role} />;
+      break;
+    case "Bill History":
+      sectionContent = <BillHistory token={auth.token} />;
+      break;
+    case "Expenses":
+      sectionContent = <ExpenseManagement token={auth.token} role={auth.user.role} />;
+      break;
+    case "Cash Closing":
+      sectionContent = <CashClosing token={auth.token} />;
+      break;
+    case "Reports":
+      sectionContent = <Reports token={auth.token} />;
+      break;
+    case "Dashboard":
+      sectionContent = <Dashboard token={auth.token} onNavigate={setActive} />;
+      break;
+    default:
+      sectionContent = <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28} /></div><h2>{active} workspace</h2><p>This module is part of the implementation plan. Its screens and backend workflows will be added in the next development stages.</p><span className="coming-tag">MODULE IN DEVELOPMENT</span></section>;
+  }
+
 
   return (
     <div className="app-shell">
@@ -1021,8 +1052,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Cash Closing" ? <CashClosing token={auth.token} /> : active === "Reports" ? <Reports token={auth.token} /> : active === "Dashboard" ? <Dashboard token={auth.token} onNavigate={setActive} /> : (          <section className="panel placeholder-panel"><div className="placeholder-icon"><ChefHat size={28} /></div><h2>{active} workspace</h2><p>This module is part of the implementation plan. Its screens and backend workflows will be added in the next development stages.</p><span className="coming-tag">MODULE IN DEVELOPMENT</span></section>
-          )}
+          {sectionContent}
           <footer>© 2026 F DORA Restaurant POS <span>Designed for simple, reliable restaurant operations.</span></footer>
         </section>
       </main>
