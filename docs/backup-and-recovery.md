@@ -10,7 +10,7 @@ Only the Owner can view or update the restaurant profile. The name, address, pho
 2. Select Create database backup and confirm.
 3. F DORA uses the local database connection already supplied to the API process. The database password is not displayed or written to the backup file name.
 4. The API runs PostgreSQL `pg_dump` in custom archive format and verifies the archive with `pg_restore --list` before reporting success.
-5. The archive is saved under `Documents/F DORA Backups` as `fdora-backup-<timestamp>.dump`.
+5. The archive is saved under `Documents/F DORA Backups` as `fdora-backup-<timestamp>.dump`. F DORA also writes a matching `.dump.sha256` sidecar containing the archive's SHA-256 digest and includes the digest in the backup result and audit event.
 
 PostgreSQL command-line tools (`pg_dump` and `pg_restore`) must be installed. Backup archives are not encrypted and contain sensitive business records and authentication hashes. Restrict local access and protect off-device copies with encrypted storage. Keep another copy on an encrypted external drive or trusted encrypted cloud storage. A backup on the same computer does not protect against drive failure, theft, ransomware or fire.
 
@@ -22,7 +22,7 @@ Run from the repository folder:
 .\scripts\verify-backup.ps1 -BackupFile "$env:USERPROFILE\Documents\F DORA Backups\fdora-backup-<timestamp>.dump"
 ```
 
-This checks whether PostgreSQL can read the archive index. It is not a full restore drill and does not prove every row can be recovered.
+This verifies the SHA-256 sidecar when present, then checks whether PostgreSQL can read the archive index. Older backups without a sidecar can still be checked for archive readability, but their checksum cannot be verified. This is not a full restore drill and does not prove every row can be recovered.
 
 ## Restore a backup
 
@@ -36,6 +36,7 @@ The script:
 
 - Requires the explicit `-ConfirmRestore` switch.
 - Checks that the selected file is a custom-format `.dump` archive.
+- Verifies its SHA-256 sidecar before making any destructive change when the sidecar exists; a mismatch cancels restore. Legacy archives without a sidecar receive a warning and still undergo PostgreSQL archive validation.
 - Prompts for the local PostgreSQL administrator password using a secure prompt.
 - Creates a separate safety backup of the current `fdora` database before changing it.
 - Terminates existing connections to `fdora` and restores with `pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error --role fdora_app`, so restored database objects belong to the F DORA application role.
