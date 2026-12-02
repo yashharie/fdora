@@ -11,7 +11,7 @@ An offline-first Windows point-of-sale (POS) application for restaurant operatio
 - Cash billing with a bill preview, full-payment validation, change calculation and itemized receipt.
 - Product and category management (no ingredient-level inventory).
 - Expense recording, cash closing and financial reports.
-- Daily PDF/Excel reports with configurable email delivery.
+- Date-filtered sales and expense reports with Excel-compatible CSV and print-to-PDF export; scheduled email delivery is planned.
 - Offline operation for core POS workflows.
 - Owner-triggered PostgreSQL backups, archive verification, guarded restore script, audit history and recovery guidance.
 - A guided Windows installer.
@@ -46,7 +46,7 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 
 The Tauri shell now has a managed API process lifecycle. In release builds it looks for the bundled `fdora-api.exe`, starts it on loopback, waits for the database readiness endpoint, and stops the child process when the desktop exits. For development, `FDORA_API_EXECUTABLE` can point to a locally built API executable.
 
-The desktop reads the local PostgreSQL connection string from Windows Credential Manager and passes it to the API process at startup. Owner-triggered database backups use the running API connection and write custom-format archives to `Documents/F DORA Backups`. The setup helper creates a dedicated `fdora_app` role and a new `fdora` database on an existing local PostgreSQL service. It stops if the target database or role already exists, and it refuses to guess when multiple PostgreSQL services are installed. PostgreSQL itself is not installed automatically yet. See [docs/postgresql-setup.md](docs/postgresql-setup.md) and [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md).
+The desktop reads the local PostgreSQL connection string from Windows Credential Manager and passes it to the API process at startup. Owner-triggered database backups use the running API connection and write custom-format archives to `Documents/F DORA Backups`. The setup helper creates a dedicated `fdora_app` role and a new `fdora` database on an existing local PostgreSQL service. It stops if the target database or role already exists, and it refuses to guess when multiple PostgreSQL services are installed. PostgreSQL itself is not installed automatically yet. See [docs/postgresql-setup.md](docs/postgresql-setup.md), [docs/desktop-api-lifecycle.md](docs/desktop-api-lifecycle.md), and [docs/backup-and-recovery.md](docs/backup-and-recovery.md).
 
 ## Main workflows planned
 
