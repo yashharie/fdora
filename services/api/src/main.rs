@@ -974,6 +974,151 @@ async fn update_product(
     Ok(Json(MutationMessage { message: "Product updated." }))
 }
 
+
+#[derive(Deserialize)]
+struct CreateOrderRequest {
+    order_type: String,
+    table_id: Option<Uuid>,
+    customer_name: Option<String>,
+    customer_phone: Option<String>,
+    notes: Option<String>,
+    items: Vec<CreateOrderItemRequest>,
+}
+
+#[derive(Deserialize)]
+struct CreateOrderItemRequest {
+    product_id: Uuid,
+    quantity: f64,
+    special_instructions: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CreatedOrderResponse {
+    id: Uuid,
+    order_number: i64,
+    order_type: String,
+    table_number: Option<String>,
+    status: String,
+    item_count: usize,
+    subtotal: String,
+    kitchen_ticket_number: i64,
+    message: &'static str,
+}
+
+async fn create_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CreateOrderRequest>,
+) -> Result<(StatusCode, Json<CreatedOrderResponse>), StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
+    if !matches!(user.role.as_str(), "owner" | "cashier" | "waiter") { return Err(StatusCode::FORBIDDEN); }
+    if !matches!(request.order_type.as_str(), "dine_in" | "takeaway")
+        || request.items.is_empty() || request.items.len() > 100 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if (request.order_type == "dine_in" && request.table_id.is_none())
+        || (request.order_type == "takeaway" && request.table_id.is_some()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if request.items.iter().any(|item| !item.quantity.is_finite() || item.quantity <= 0.0 || item.quantity > 9999.0) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin order transaction");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let table_number = if let Some(table_id) = request.table_id {
+        let table = sqlx::query_as::<_, (String, bool)>(
+            "SELECT table_number, is_active FROM dining_tables WHERE id = $1 FOR UPDATE",
+        )
+        .bind(table_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| { tracing::error!(?error, "failed to lock dining table"); StatusCode::INTERNAL_SERVER_ERROR })?
+        .ok_or(StatusCode::BAD_REQUEST)?;
+        if !table.1 { return Err(StatusCode::BAD_REQUEST); }
+        let occupied: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM orders WHERE table_id = $1 AND status IN ('open','submitted','preparing','ready','served'))",
+        )
+        .bind(table_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| { tracing::error!(?error, "failed to check table occupancy"); StatusCode::INTERNAL_SERVER_ERROR })?;
+        if occupied { return Err(StatusCode::CONFLICT); }
+        Some(table.0)
+    } else { None };
+
+    let order_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO orders (type, table_id, customer_name, customer_phone, notes, opened_by) VALUES ($1::order_type, $2, $3, $4, $5, $6) RETURNING id",
+    )
+    .bind(&request.order_type)
+    .bind(request.table_id)
+    .bind(request.customer_name.as_deref().map(str::trim))
+    .bind(request.customer_phone.as_deref().map(str::trim))
+    .bind(request.notes.as_deref().map(str::trim))
+    .bind(user.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| { tracing::error!(?error, "failed to create order"); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    let mut subtotal = 0.0_f64;
+    let mut created_items = Vec::with_capacity(request.items.len());
+    for item in &request.items {
+        let product = sqlx::query_as::<_, (String, String, bool)>(
+            "SELECT name, current_price::text, is_available FROM products WHERE id = $1 AND is_active = TRUE FOR SHARE",
+        )
+        .bind(item.product_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| { tracing::error!(?error, "failed to read order product"); StatusCode::INTERNAL_SERVER_ERROR })?
+        .ok_or(StatusCode::BAD_REQUEST)?;
+        if !product.2 { return Err(StatusCode::CONFLICT); }
+        let price = product.1.parse::<f64>().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        subtotal += price * item.quantity;
+        if !subtotal.is_finite() || subtotal > 99_999_999_999.0 { return Err(StatusCode::BAD_REQUEST); }
+        let order_item_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO order_items (order_id, product_id, product_name_snapshot, unit_price_snapshot, quantity, special_instructions, added_by) VALUES ($1, $2, $3, $4::numeric, $5::numeric, $6, $7) RETURNING id",
+        )
+        .bind(order_id).bind(item.product_id).bind(&product.0).bind(&product.1).bind(item.quantity.to_string())
+        .bind(item.special_instructions.as_deref().map(str::trim)).bind(user.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| { tracing::error!(?error, "failed to add order item"); StatusCode::INTERNAL_SERVER_ERROR })?;
+        created_items.push((order_item_id, item.quantity));
+    }
+
+    let (order_number, ticket_number): (i64, i64) = {
+        let order_number: i64 = sqlx::query_scalar("SELECT order_number FROM orders WHERE id = $1")
+            .bind(order_id).fetch_one(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let ticket_number: i64 = sqlx::query_scalar(
+            "INSERT INTO kitchen_tickets (order_id, created_by, ticket_kind) VALUES ($1, $2, 'initial') RETURNING ticket_number",
+        )
+        .bind(order_id).bind(user.id).fetch_one(&mut *tx).await.map_err(|error| { tracing::error!(?error, "failed to create kitchen ticket"); StatusCode::INTERNAL_SERVER_ERROR })?;
+        (order_number, ticket_number)
+    };
+
+    for (order_item_id, quantity) in &created_items {
+        sqlx::query("INSERT INTO kitchen_ticket_items (ticket_id, order_item_id, quantity) VALUES ((SELECT id FROM kitchen_tickets WHERE ticket_number = $1), $2, $3::numeric)")
+            .bind(ticket_number).bind(order_item_id).bind(quantity.to_string())
+            .execute(&mut *tx).await.map_err(|error| { tracing::error!(?error, "failed to attach kitchen ticket item"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    }
+
+    sqlx::query("INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES ($1, 'order.created', 'order', $2, $3)")
+        .bind(user.id).bind(order_id).bind(serde_json::json!({"order_number": order_number, "type": request.order_type, "table_number": table_number, "items": created_items.len(), "subtotal": format!("{subtotal:.2}"), "kitchen_ticket_number": ticket_number}))
+        .execute(&mut *tx).await.map_err(|error| { tracing::error!(?error, "failed to audit order creation"); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    tx.commit().await.map_err(|error| { tracing::error!(?error, "failed to commit order"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok((StatusCode::CREATED, Json(CreatedOrderResponse {
+        id: order_id, order_number, order_type: request.order_type, table_number,
+        status: "open".to_string(), item_count: created_items.len(),
+        subtotal: format!("{subtotal:.2}"), kitchen_ticket_number: ticket_number,
+        message: "Order saved and initial kitchen ticket created.",
+    })))
+}
+
 async fn list_categories(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1066,6 +1211,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/products", get(list_products).post(create_product))
         .route("/api/v1/products/:product_id", patch(update_product))
         .route("/api/v1/tables", get(list_tables))
+        .route("/api/v1/orders", post(create_order))
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
