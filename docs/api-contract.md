@@ -122,7 +122,7 @@ Migration `0003_usage_tracking.sql` creates one stable anonymous installation UU
 ## Tracking limitations
 
 - Staff totals and last-login timestamps are local database information.
-- Owner-only overview, staff-list, staff-create, staff-update/disable/reactivate, and audit-history API endpoints are implemented; interactive staff-management UI and end-to-end tests are still pending.
+- Owner-only overview, staff-list, staff-create, staff-update/disable/reactivate, password-reset, and audit-history API endpoints are implemented. The desktop UI now consumes these endpoints for staff listing, creation, editing, account activation/deactivation, temporary password reset, and audit history. End-to-end tests against PostgreSQL are still pending.
 - Global restaurant-installation totals are not available until the separate central registry service is implemented and deployed.
 - The new migration and API changes have not yet been run against PostgreSQL or compiled/tested.
 
@@ -159,7 +159,7 @@ All fields are optional, but at least one must be supplied. Allowed roles are `c
 
 Returns the latest 100 audit events, including actor, action, affected entity, details and timestamp. Staff creation and updates are recorded in the same database transaction as the change.
 
-**Staff-management UI status:** The backend endpoints are implemented. The interactive staff management screen, temporary-password handoff UI, and end-to-end tests are still pending.
+**Staff-management UI status:** The Owner dashboard includes a connected staff-management screen and one-time temporary-password display. End-to-end tests against PostgreSQL are still pending.
 
 
 ### `POST /api/v1/admin/users/:user_id/reset-password`
@@ -167,3 +167,10 @@ Returns the latest 100 audit events, including actor, action, affected entity, d
 Owner-only reset for an active Cashier or Waiter account. No request body is required. The API generates a new random temporary password, marks the account as requiring a password change, revokes all of the user's active sessions, and returns the temporary password once. Owner accounts cannot be reset through this staff endpoint. The reset is recorded in the audit log.
 
 Disabling a staff account also revokes all active sessions in the same database transaction, so re-enabling the account does not restore old sessions.
+
+
+## Desktop staff administration
+
+After the Owner signs in, the Staff & Usage workspace calls the Owner-only endpoints above using the in-memory bearer token. The screen displays staff totals, account status, last login, account creation time, and the latest 100 audit entries. Owners can create Cashier/Waiter accounts, update display names and roles, disable/reactivate staff, and reset active staff passwords. Generated temporary passwords are displayed once in the desktop UI and must be changed by the staff member at first sign-in. The UI hides staff administration from non-Owner roles; the API independently enforces Owner authorization.
+
+The current desktop client keeps the access token in application memory and clears it on sign-out. It does not yet use OS-protected token storage or implement a server-side logout endpoint. The desktop wrapper also does not yet start/manage the local API process; the API must be running separately for these screens to work.
