@@ -56,7 +56,7 @@ The desktop reads the local PostgreSQL connection string from Windows Credential
 4. Orders and kitchen tickets
 5. Products and categories
 6. Bills, payments, history, cancellations and reprints
-7. Expenses
+7. Expense categories, recording, history and Owner-only cancellation
 8. Cash closing
 9. Daily, monthly and custom financial reports
 10. Scheduled email notifications
@@ -102,8 +102,9 @@ For development, set `DATABASE_URL` and optionally `FDORA_API_EXECUTABLE` before
 | Desktop API lifecycle | Process launch, readiness wait, and shutdown handling implemented; Windows runtime verification pending |
 | PostgreSQL schema | Migrations added and applied successfully in the PostgreSQL 17 CI integration job |
 | POS and order workflows | Initial dine-in/takeaway ordering, table management and additional kitchen tickets implemented; end-to-end testing pending |
+| Expense management | Category setup, cash/card/bank/other expense recording, optional receipt reference, date/search history and Owner-only reason-based cancellation with audit trail implemented; integration testing pending |
 | Billing and cash payments | Bill preview, cash-only full payment, change calculation, transactional order closure, searchable paid-bill history and historical receipt retrieval/reprinting UI implemented; hardware printer testing pending |
-| Reports and email delivery | Not started |
+| Reports and email delivery | Not started; expense reporting integration is pending |
 | OS-protected token storage | Not started |
 | PostgreSQL database provisioning | Setup script for an existing local PostgreSQL service; Windows Credential Manager integration added |
 | Guided PostgreSQL installation | Not started; EDB installer integration and secure unattended setup are being evaluated |
