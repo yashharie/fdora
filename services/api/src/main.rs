@@ -114,6 +114,17 @@ struct StaffMutationResponse {
     message: &'static str,
 }
 
+#[derive(Serialize, FromRow)]
+struct AdminAuditLogResponse {
+    id: i64,
+    actor_name: Option<String>,
+    action: String,
+    entity_type: String,
+    entity_id: Option<Uuid>,
+    details: String,
+    created_at: String,
+}
+
 #[derive(Serialize)]
 struct SetupStatus {
     initialized: bool,
@@ -729,6 +740,23 @@ async fn update_staff_user(
     Ok(Json(StaffMutationResponse { message: "Staff account updated." }))
 }
 
+async fn admin_list_audit_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AdminAuditLogResponse>>, StatusCode> {
+    require_owner(&state, &headers).await?;
+    let logs = sqlx::query_as::<_, AdminAuditLogResponse>(
+        "SELECT a.id, u.display_name AS actor_name, a.action, a.entity_type,          a.entity_id, a.details::text AS details, a.created_at::text AS created_at          FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_id          ORDER BY a.created_at DESC LIMIT 100",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to list audit history");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(Json(logs))
+}
+
 async fn list_categories(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -823,6 +851,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
+        .route("/api/v1/admin/audit-logs", get(admin_list_audit_logs))
         .with_state(state)
         .layer(TraceLayer::new_for_http());
 
