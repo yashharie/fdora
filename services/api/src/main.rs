@@ -716,6 +716,17 @@ async fn update_staff_user(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
+    if request.is_active == Some(false) {
+        sqlx::query("UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| {
+                tracing::error!(?error, "failed to revoke sessions for disabled staff account");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
+    }
+
     sqlx::query(
         "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details)          VALUES ($1, 'staff.updated', 'user', $2, $3)",
     )
@@ -738,6 +749,82 @@ async fn update_staff_user(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     Ok(Json(StaffMutationResponse { message: "Staff account updated." }))
+}
+
+async fn reset_staff_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<Uuid>,
+) -> Result<Json<CreatedStaffResponse>, StatusCode> {
+    let owner = require_owner(&state, &headers).await?;
+    let temporary_password = random_secret(24);
+    let password_hash = hash_password(&temporary_password)?;
+
+    let mut tx = state.db.begin().await.map_err(|error| {
+        tracing::error!(?error, "failed to begin staff password reset");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let target = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT display_name, username, role::text FROM users WHERE id = $1 AND is_active = TRUE FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to load staff account for password reset");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    let Some((display_name, username, role)) = target else { return Err(StatusCode::NOT_FOUND) };
+    if role == "owner" { return Err(StatusCode::FORBIDDEN); }
+
+    sqlx::query(
+        "UPDATE users SET password_hash = $1, must_change_password = TRUE, updated_at = NOW() WHERE id = $2",
+    )
+    .bind(password_hash)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to reset staff password");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    sqlx::query("UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, "failed to revoke staff sessions after password reset");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    sqlx::query(
+        "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES ($1, 'staff.password_reset', 'user', $2, $3)",
+    )
+    .bind(owner.id)
+    .bind(user_id)
+    .bind(serde_json::json!({"username": username}))
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        tracing::error!(?error, "failed to audit staff password reset");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    tx.commit().await.map_err(|error| {
+        tracing::error!(?error, "failed to commit staff password reset");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    Ok(Json(CreatedStaffResponse {
+        id: user_id,
+        display_name,
+        username,
+        role,
+        temporary_password,
+        must_change_password: true,
+        message: "Password reset. Share the temporary password securely; it is shown only once.",
+    }))
 }
 
 async fn admin_list_audit_logs(
@@ -851,6 +938,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/admin/overview", get(admin_overview))
         .route("/api/v1/admin/users", get(admin_list_users).post(create_staff_user))
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
+        .route("/api/v1/admin/users/:user_id/reset-password", post(reset_staff_password))
         .route("/api/v1/admin/audit-logs", get(admin_list_audit_logs))
         .with_state(state)
         .layer(TraceLayer::new_for_http());
