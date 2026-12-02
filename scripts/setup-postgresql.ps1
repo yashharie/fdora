@@ -4,7 +4,9 @@ param(
     [int]$Port = 5432,
     [ValidatePattern('^[a-zA-Z_][a-zA-Z0-9_]{0,62}$')]
     [string]$PostgresAdminUser = "postgres",
-    [string]$DesktopExecutable
+    [string]$DesktopExecutable,
+    [ValidatePattern("^postgresql.*$")]
+    [string]$ServiceName
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,12 +61,18 @@ if ($services.Count -eq 0) {
     throw "A PostgreSQL Windows service was not found. Install PostgreSQL for Windows first, then run this setup again. The guided PostgreSQL installer will be added to the F DORA installer stage."
 }
 
-if ($services.Count -gt 1) {
+if ($ServiceName) {
+    $service = $services | Where-Object { $_.Name -eq $ServiceName } | Select-Object -First 1
+    if (-not $service) { throw "The PostgreSQL service '$ServiceName' was not found." }
+}
+elseif ($services.Count -gt 1) {
     $names = ($services | ForEach-Object { $_.Name }) -join ", "
-    throw "Multiple PostgreSQL services were found ($names). Setup stopped rather than guessing which instance to use. Stop other instances or select one manually before retrying."
+    throw "Multiple PostgreSQL services were found ($names). Specify the intended service with -ServiceName to avoid connecting to the wrong database instance."
+}
+else {
+    $service = $services[0]
 }
 
-$service = $services[0]
 if ($service.Status -ne "Running") {
     Write-Host "Starting PostgreSQL service '$($service.Name)'..." -ForegroundColor Cyan
     Start-Service -Name $service.Name
