@@ -38,7 +38,6 @@ struct SmtpSettings {
 struct ClaimedJob {
     id: Uuid,
     business_date: String,
-    recipient_email: String,
     attempt_count: i32,
 }
 
@@ -132,8 +131,8 @@ async fn claim_due_job(db: &PgPool) -> anyhow::Result<Option<ClaimedJob>> {
     .fetch_optional(db)
     .await
     .context("failed to claim an email delivery job")?;
-    Ok(job.map(|(id, business_date, recipient_email, attempt_count)| ClaimedJob {
-        id, business_date, recipient_email, attempt_count,
+    Ok(job.map(|(id, business_date, _recipient_email, attempt_count)| ClaimedJob {
+        id, business_date, attempt_count,
     }))
 }
 

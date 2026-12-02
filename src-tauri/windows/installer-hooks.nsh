@@ -7,11 +7,13 @@
 !macro NSIS_HOOK_POSTINSTALL
     ; ----------------------------------------------------------------
     ; Step 1 — ensure a PostgreSQL service is present
+    ; Use sc query to check without needing external plugins.
     ; ----------------------------------------------------------------
-    SimpleSC::ExistsService "postgresql-x64-17"
-    Pop $0
+    nsExec::ExecToStack 'sc query "postgresql-x64-17"'
+    Pop $0  ; exit code
+    Pop $1  ; output
     ${If} $0 <> 0
-        ; No PostgreSQL 17 service: run the bundled silent installer.
+        ; No PostgreSQL 17 service found: run the bundled silent installer.
         DetailPrint "Installing PostgreSQL 17 (this may take a minute)..."
         SetDetailsPrint listonly
         ExecWait '"$INSTDIR\postgresql-17-setup.exe" --mode unattended --unattendedmodeui none --superpassword "fdorapgadmin_setup" --serverport 5432 --datadir "$APPDATA\fdora-pgdata" --prefix "$INSTDIR\pgsql"' $0
