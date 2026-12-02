@@ -936,6 +936,8 @@ function Reports({ token }: { token: string }) {
 
 
 type RestaurantProfile = {restaurant_name:string;address:string;phone:string;email:string;receipt_footer:string;updated_at:string};
+type EmailDeliverySettings = {enabled:boolean;recipient_email:string;send_time:string;timezone_name:string;updated_at:string};
+type EmailDeliveryJob = {id:string;business_date:string;recipient_email:string;status:string;attempt_count:number;next_attempt_at:string;sent_at:string|null;last_error:string|null;created_at:string};
 type BackupResult = {filename:string;path:string;size_bytes:number;created_at_epoch:number};
 type SystemDiagnostics = {database_name:string;server_version:string;schema_version:number;api_host:string;pg_dump_available:boolean;pg_restore_available:boolean};
 
@@ -949,13 +951,18 @@ function SettingsWorkspace({token}:{token:string}) {
   const [backup,setBackup]=useState<BackupResult|null>(null);
   const [diagnostics,setDiagnostics]=useState<SystemDiagnostics|null>(null);
   const [confirmBackup,setConfirmBackup]=useState(false);
+  const [emailSettings,setEmailSettings]=useState<EmailDeliverySettings>({enabled:false,recipient_email:"",send_time:"20:00",timezone_name:"Asia/Colombo",updated_at:""});
+  const [emailJobs,setEmailJobs]=useState<EmailDeliveryJob[]>([]);
+  const [savingEmail,setSavingEmail]=useState(false);
   const moneySize=(bytes:number)=>bytes<1024*1024?(bytes/1024).toFixed(1)+" KB":(bytes/1024/1024).toFixed(2)+" MB";
   useEffect(()=>{
     let active=true;
     Promise.all([
       apiRequest<RestaurantProfile>("/api/v1/settings/restaurant",undefined,token),
-      apiRequest<SystemDiagnostics>("/api/v1/admin/diagnostics",undefined,token)
-    ]).then(([value,health])=>{if(active){setProfile(value);setDiagnostics(health);}})
+      apiRequest<SystemDiagnostics>("/api/v1/admin/diagnostics",undefined,token),
+      apiRequest<EmailDeliverySettings>("/api/v1/settings/email-delivery",undefined,token),
+      apiRequest<EmailDeliveryJob[]>("/api/v1/admin/email-delivery/jobs",undefined,token)
+    ]).then(([value,health,emailConfig,jobs])=>{if(active){setProfile(value);setDiagnostics(health);setEmailSettings(emailConfig);setEmailJobs(jobs);}})
       .catch(e=>{if(active)setError(e instanceof Error?e.message:"Could not load settings or diagnostics.");})
       .finally(()=>{if(active)setLoading(false);});
     return ()=>{active=false;};
@@ -968,6 +975,14 @@ function SettingsWorkspace({token}:{token:string}) {
       setProfile(saved);setMessage("Restaurant profile saved successfully.");
     }catch(e){setError(e instanceof Error?e.message:"Could not save restaurant settings.");}
     finally{setSaving(false);}
+  }
+  async function saveEmailSettings(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();setSavingEmail(true);setError("");setMessage("");
+    try{
+      const saved=await apiRequest<EmailDeliverySettings>("/api/v1/settings/email-delivery",emailSettings,token,"PATCH");
+      setEmailSettings(saved);setMessage("Daily report schedule saved. Email delivery is not active until SMTP credentials and the background worker are configured.");
+    }catch(e){setError(e instanceof Error?e.message:"Could not save daily email settings.");}
+    finally{setSavingEmail(false);}
   }
   async function createBackup(){
     setBackingUp(true);setError("");setMessage("");setConfirmBackup(false);
@@ -990,6 +1005,18 @@ function SettingsWorkspace({token}:{token:string}) {
         <label className="settings-wide">Receipt footer<textarea maxLength={300} rows={2} value={profile.receipt_footer} onChange={e=>setProfile({...profile,receipt_footer:e.target.value})} placeholder="Thank you for dining with us!"/></label>
         <div className="settings-form-actions"><small>Last updated: {profile.updated_at?new Date(profile.updated_at).toLocaleString("en-LK"):"Not yet updated"}</small><button className="primary-button" disabled={saving}>{saving?"Saving…":"Save restaurant profile"}</button></div>
       </form>}
+    </section>
+    <section className="panel settings-panel">
+      <div className="panel-heading"><div><h2>Daily report email</h2><p>Configure the report recipient and scheduled send time. Time zone: Sri Lanka (Asia/Colombo).</p></div><Bell size={20}/></div>
+      <form className="settings-form" onSubmit={saveEmailSettings}>
+        <label className="settings-wide">Report recipient email<input type="email" maxLength={254} value={emailSettings.recipient_email} onChange={e=>setEmailSettings({...emailSettings,recipient_email:e.target.value})} placeholder="owner@example.com"/></label>
+        <label>Daily send time<input type="time" required value={emailSettings.send_time} onChange={e=>setEmailSettings({...emailSettings,send_time:e.target.value})}/></label>
+        <label className="settings-check"><input type="checkbox" checked={emailSettings.enabled} onChange={e=>setEmailSettings({...emailSettings,enabled:e.target.checked})}/> Enable scheduled daily reports</label>
+        <div className="settings-form-actions"><small>Current status: {emailSettings.enabled?"Scheduled (delivery worker not yet active)":"Disabled"} · {emailSettings.timezone_name}</small><button className="primary-button" disabled={savingEmail}>{savingEmail?"Saving…":"Save email schedule"}</button></div>
+      </form>
+      <div className="backup-warning"><b>Email delivery is not yet live</b><p>This saves your recipient and schedule only. SMTP credentials, connection testing, PDF/XLSX attachments and the Windows background delivery worker are still being implemented. Do not rely on this setting to send reports yet.</p></div>
+      <div className="panel-heading"><div><h3>Recent delivery history</h3><p>Latest 50 queued report jobs.</p></div></div>
+      {emailJobs.length===0?<div className="staff-empty">No report delivery jobs yet.</div>:<div className="staff-table-wrap"><table className="staff-table"><thead><tr><th>Business date</th><th>Recipient</th><th>Status</th><th>Attempts</th><th>Last error</th></tr></thead><tbody>{emailJobs.map(job=><tr key={job.id}><td>{job.business_date}</td><td>{job.recipient_email}</td><td><span className="role-pill">{job.status}</span></td><td>{job.attempt_count}</td><td>{job.last_error||"—"}</td></tr>)}</tbody></table></div>}
     </section>
     <section className="panel settings-panel">
       <div className="panel-heading"><div><h2>System diagnostics</h2><p>Local database and backup-tool availability.</p></div><Activity size={20}/></div>
