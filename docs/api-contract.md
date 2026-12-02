@@ -122,6 +122,41 @@ Migration `0003_usage_tracking.sql` creates one stable anonymous installation UU
 ## Tracking limitations
 
 - Staff totals and last-login timestamps are local database information.
-- Owner-only overview and staff-list API endpoints are implemented; staff account creation, editing, disabling and the dashboard UI are still pending.
+- Owner-only overview, staff-list, staff-create, staff-update/disable/reactivate, and audit-history API endpoints are implemented; interactive staff-management UI and end-to-end tests are still pending.
 - Global restaurant-installation totals are not available until the separate central registry service is implemented and deployed.
 - The new migration and API changes have not yet been run against PostgreSQL or compiled/tested.
+
+
+### `POST /api/v1/admin/users`
+
+Owner-only staff account creation. Request:
+
+```json
+{
+  "display_name": "Cashier One",
+  "username": "cashier01",
+  "role": "cashier"
+}
+```
+
+Only `cashier` and `waiter` roles can be created through this endpoint. Usernames are normalized to lowercase and may contain letters, numbers, dots, underscores and hyphens. The API generates a random temporary password, hashes it with Argon2id, marks the account as requiring a password change, and returns the temporary password once. The creating Owner is recorded in `created_by`.
+
+### `PATCH /api/v1/admin/users/:user_id`
+
+Owner-only account update. Send one or more of:
+
+```json
+{
+  "display_name": "Cashier One",
+  "role": "waiter",
+  "is_active": false
+}
+```
+
+All fields are optional, but at least one must be supplied. Allowed roles are `cashier` and `waiter`. Owner accounts cannot be modified through this endpoint, and the current Owner cannot disable their own account. Disabling an account prevents new logins and invalidates its access on the next authenticated request.
+
+### `GET /api/v1/admin/audit-logs`
+
+Returns the latest 100 audit events, including actor, action, affected entity, details and timestamp. Staff creation and updates are recorded in the same database transaction as the change.
+
+**Staff-management UI status:** The backend endpoints are implemented. The interactive staff management screen, temporary-password handoff UI, and end-to-end tests are still pending.
