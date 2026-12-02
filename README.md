@@ -56,7 +56,7 @@ PostgreSQL will run locally for the initial single-computer deployment. The API 
 - Repeated failed login attempts trigger a temporary account lockout.
 - The recovery email is captured during setup. Email-based verification/reset is planned but not yet connected to the email delivery service; offline recovery-key reset is implemented in the API.
 - The initial authentication API is implemented but has not yet been compiled or integration-tested. The desktop login/setup screens and OS-protected token storage are still pending.
-- Owner-only staff overview/list endpoints report account totals, roles, active status, creation time and last successful login. Staff-management screens and create/edit/disable operations are pending.
+- Owner-only staff overview/list/create/update endpoints support staff account creation, role changes, disable/reactivate, last-login tracking and audit history. The interactive staff-management UI and end-to-end tests are pending.
 - Each local database receives an anonymous installation UUID. It is not transmitted by default; cross-restaurant totals require a separate central registry service and explicit Owner opt-in.
 
 ## Main workflows
@@ -122,7 +122,7 @@ fdora/
 | Rust API | Health checks, first-run Owner setup, login sessions, password change/recovery, and authenticated read-only catalog endpoints added; build and integration tests pending |
 | PostgreSQL schema and migrations | Initial schema and migration added; review and integration tests pending |
 | Authentication | Initial API endpoints and database migration added; desktop screens, email recovery delivery, and production security review pending |
-| Staff usage tracking | Owner-only summary/list API and a Staff & Usage preview page added; live data connection and account management pending |
+| Staff usage tracking | Owner-only summary/list/create/update and audit APIs added; interactive management UI and tests pending |
 | Restaurant installation counting | Anonymous local installation ID and privacy-safe UI status added; central registry and opt-in registration not yet implemented |
 | Catalog API | Authenticated read-only endpoints added; management operations pending |
 | POS and order workflows | Not started |
