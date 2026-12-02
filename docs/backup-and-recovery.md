@@ -38,7 +38,7 @@ The script:
 - Checks that the selected file is a custom-format `.dump` archive.
 - Prompts for the local PostgreSQL administrator password using a secure prompt.
 - Creates a separate safety backup of the current `fdora` database before changing it.
-- Terminates existing connections to `fdora` and restores with `pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error`.
+- Terminates existing connections to `fdora` and restores with `pg_restore --clean --if-exists --no-owner --no-acl --exit-on-error --role fdora_app`, so restored database objects belong to the F DORA application role.
 
 If restore fails, do not reopen F DORA for trading. Review the error and the safety backup in `Documents/F DORA Backups`; an administrator may need to restore that safety archive.
 
