@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import * as XLSX from "xlsx";
 import {
   Activity, Bell, ChefHat, ChevronDown, CircleDollarSign, ClipboardList, ReceiptText,
   Clock3, Coffee, CreditCard, LayoutDashboard, Package,
@@ -882,6 +883,35 @@ function Reports({ token }: { token: string }) {
     setNotice("Excel-compatible CSV report exported.");
   }
 
+  function exportXlsx() {
+    if (!data) return;
+    const workbook = XLSX.utils.book_new();
+    const addSheet = (name: string, rows: (string | number)[][]) => {
+      const sheet = XLSX.utils.aoa_to_sheet(rows);
+      XLSX.utils.book_append_sheet(workbook, sheet, name);
+    };
+    addSheet("Summary", [
+      ["F DORA - Restaurant Report"], ["From", data.from], ["To", data.to], ["Timezone", data.timezone],
+      [], ["Metric", "Value"], ["Sales (LKR)", Number(data.summary.sales)],
+      ["Paid bills", data.summary.bill_count], ["Average bill (LKR)", Number(data.summary.average_bill)],
+      ["Recorded expenses (LKR)", Number(data.summary.expenses)],
+      ["Sales less expenses (LKR)", Number(data.summary.sales_less_expenses)], [], ["Note", data.profit_note]
+    ]);
+    addSheet("Daily Sales", [["Date", "Sales (LKR)", "Bills"], ...data.daily.map(x => [x.date, Number(x.sales), x.bills])]);
+    addSheet("Payments", [["Method", "Amount (LKR)", "Transactions"], ...data.payment_breakdown.map(x => [x.method, Number(x.amount), x.transactions])]);
+    addSheet("Service", [["Service", "Amount (LKR)", "Bills"], ...data.service_breakdown.map(x => [x.service, Number(x.amount), x.bills])]);
+    addSheet("Expenses", [["Category", "Amount (LKR)", "Records"], ...data.expense_breakdown.map(x => [x.category, Number(x.amount), x.records])]);
+    addSheet("Cash Closing", [
+      ["Business date", "Opening", "Cash sales", "Cash expenses", "Expected", "Actual", "Variance", "Closed at"],
+      ...data.cash_sessions.map(x => [x.business_date, Number(x.opening_cash), Number(x.cash_sales), Number(x.cash_expenses),
+        x.expected_closing_cash === null ? "" : Number(x.expected_closing_cash),
+        x.actual_closing_cash === null ? "" : Number(x.actual_closing_cash),
+        x.variance === null ? "" : Number(x.variance), x.closed_at || ""])
+    ]);
+    XLSX.writeFile(workbook, `fdora-report-${data.from}-to-${data.to}.xlsx`);
+    setNotice("Excel workbook exported.");
+  }
+
   const maxDaily=Math.max(1,...(data?.daily.map(x=>Number(x.sales))||[]));
   return <div className="reports-workspace">
     <section className="panel reports-filter">
@@ -897,7 +927,7 @@ function Reports({ token }: { token: string }) {
         <button className="primary-button" disabled={loading}>{loading?"Loading…":"Apply filters"}</button>
       </form>
       <div className="reports-export-actions">
-        <button className="staff-quiet-button" onClick={exportCsv} disabled={!data}><Download size={14}/> Export for Excel (CSV)</button>
+        <button className="staff-quiet-button" onClick={exportCsv} disabled={!data}><Download size={14}/> Export for Excel (CSV)</button>\n        <button className="staff-quiet-button" onClick={exportXlsx} disabled={!data}><Download size={14}/> Export Excel (.xlsx)</button>
         <button className="staff-quiet-button" onClick={()=>window.print()} disabled={!data}><Printer size={14}/> Print / Save PDF</button>
       </div>
       <small className="bill-footnote">All reporting dates use Sri Lanka time (Asia/Colombo).</small>
