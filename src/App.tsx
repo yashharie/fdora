@@ -120,7 +120,7 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: 
   </div>;
 }
 
-type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Bill History" | "Products" | "Expenses" | "Reports" | "Staff & Usage" | "Settings";
+type Section = "Dashboard" | "Point of Sale" | "Tables" | "Orders" | "Bill History" | "Products" | "Expenses" | "Cash Closing" | "Reports" | "Staff & Usage" | "Settings";
 
 const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Dashboard", icon: LayoutDashboard },
@@ -130,6 +130,7 @@ const navigation: { label: Section; icon: typeof LayoutDashboard }[] = [
   { label: "Bill History", icon: ReceiptText },
   { label: "Products", icon: Package },
   { label: "Expenses", icon: Wallet },
+  { label: "Cash Closing", icon: Wallet },
   { label: "Reports", icon: TrendingUp },
   { label: "Staff & Usage", icon: Users },
   { label: "Settings", icon: Settings }
@@ -710,6 +711,109 @@ function ExpenseManagement({ token, role }: { token: string; role: string }) {
   </div>;
 }
 
+
+type CashSession = {
+  id: string; business_date: string; opening_cash: string; cash_sales: string;
+  cash_expenses: string; expected_closing_cash: string; opened_by: string;
+  opened_at: string; closed_by: string | null; actual_closing_cash: string | null;
+  variance: string | null; closed_at: string | null;
+};
+
+function CashClosing({ token }: { token: string }) {
+  const [session,setSession]=useState<CashSession|null>(null);
+  const [openingCash,setOpeningCash]=useState("");
+  const [actualCash,setActualCash]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+
+  const today=new Date().toLocaleDateString("en-CA",{timeZone:"Asia/Colombo"});
+  const isOpen=!!session&&!session.closed_at;
+  const closedToday=!!session&&!!session.closed_at&&session.business_date===today;
+  const money=(value:string)=>Number(value).toLocaleString("en-LK",{minimumFractionDigits:2,maximumFractionDigits:2});
+  const dateTime=(value:string)=>new Date(value).toLocaleString("en-LK",{dateStyle:"medium",timeStyle:"short"});
+
+  async function refresh() {
+    setLoading(true);setError("");
+    try {
+      const result=await apiRequest<CashSession|null>("/api/v1/cash-session",undefined,token);
+      setSession(result);
+      if(result&&!result.closed_at)setActualCash(result.expected_closing_cash);
+    } catch(e) {setError(e instanceof Error?e.message:"Unable to load the cash register.");}
+    finally {setLoading(false);}
+  }
+  useEffect(()=>{void refresh();},[token]);
+
+  async function openRegister(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();setBusy(true);setError("");setNotice("");
+    try {
+      const result=await apiRequest<CashSession>("/api/v1/cash-sessions",{opening_cash:openingCash},token);
+      setSession(result);setActualCash(result.expected_closing_cash);setOpeningCash("");
+      setNotice("Cash register opened. Record all cash sales and cash expenses against this session.");
+    } catch(e) {setError(e instanceof Error?e.message:"Could not open the cash register.");}
+    finally {setBusy(false);}
+  }
+
+  async function closeRegister(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!session||!isOpen)return;
+    if(!window.confirm("Close today's cash register? No further cash sales or cash expenses can be added to this session."))return;
+    setBusy(true);setError("");setNotice("");
+    try {
+      const result=await apiRequest<CashSession>("/api/v1/cash-sessions/"+session.id+"/close",{actual_closing_cash:actualCash},token);
+      setSession(result);
+      setNotice("Cash register closed. The closing variance has been recorded.");
+    } catch(e) {setError(e instanceof Error?e.message:"Could not close the cash register.");}
+    finally {setBusy(false);}
+  }
+
+  const variance=session?.variance===null||session?.variance===undefined?null:Number(session.variance);
+  return <div className="cash-closing-workspace">
+    {error&&<div className="staff-alert error">{error}</div>}
+    {notice&&<div className="staff-alert success">{notice}</div>}
+    {loading?<section className="panel cash-state-panel">Loading cash register…</section>:!session||(!isOpen&&!closedToday)?<section className="panel cash-open-panel">
+      <div className="cash-panel-heading"><span className="cash-panel-icon"><Wallet size={22}/></span><div><h2>Open today's cash register</h2><p>Count the starting float in the drawer before accepting cash payments.</p></div></div>
+      <form className="cash-open-form" onSubmit={openRegister}>
+        <label>Opening cash balance (LKR)<input required inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,2})?" value={openingCash} onChange={e=>setOpeningCash(e.target.value)} placeholder="e.g. 5000.00"/></label>
+        <button className="primary-button" disabled={busy}>{busy?"Opening…":"Open cash register"}</button>
+      </form>
+      <small className="bill-footnote">Business date: {today} (Sri Lanka time). Only one cash register session is allowed per business day.</small>
+    </section>:isOpen?<>
+      <section className="cash-session-banner">
+        <div><span className="cash-live-dot"/> REGISTER OPEN <b>{session.business_date}</b><small>Opened by {session.opened_by} · {dateTime(session.opened_at)}</small></div>
+        <button className="text-button" onClick={()=>void refresh()} disabled={busy}>Refresh ↻</button>
+      </section>
+      <section className="cash-totals-grid">
+        <article><span>Opening cash</span><b>Rs. {money(session.opening_cash)}</b></article>
+        <article><span>Cash sales</span><b className="cash-positive">+ Rs. {money(session.cash_sales)}</b></article>
+        <article><span>Cash expenses</span><b className="cash-negative">− Rs. {money(session.cash_expenses)}</b></article>
+        <article className="cash-expected"><span>Expected drawer cash</span><b>Rs. {money(session.expected_closing_cash)}</b></article>
+      </section>
+      <section className="panel cash-close-panel">
+        <div className="panel-heading"><div><h2>Close cash register</h2><p>Count the physical cash in the drawer, then compare it with the expected balance.</p></div></div>
+        <form className="cash-close-form" onSubmit={closeRegister}>
+          <label>Actual cash counted (LKR)<input required inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,2})?" value={actualCash} onChange={e=>setActualCash(e.target.value)} placeholder="Enter counted cash"/></label>
+          <div className="cash-preview-variance"><span>Estimated variance</span><b className={actualCash.trim()&&Number(actualCash)>=0?(Number(actualCash)-Number(session.expected_closing_cash)<0?"cash-negative":"cash-positive"):""}>Rs. {money(String((Number(actualCash)||0)-Number(session.expected_closing_cash)))}</b></div>
+          <button className="primary-button" disabled={busy}>{busy?"Closing…":"Confirm daily closing"}</button>
+        </form>
+        <small className="bill-footnote">A positive variance means extra cash; a negative variance means a shortage. Closing is final for this business date.</small>
+      </section>
+    </>:<section className="panel cash-closed-panel">
+      <div className="cash-panel-heading"><span className="cash-panel-icon"><ReceiptText size={22}/></span><div><h2>Cash register closed</h2><p>Business date {session.business_date} · Closed by {session.closed_by||"Staff"} at {session.closed_at?dateTime(session.closed_at):"—"}</p></div><span className="cash-closed-tag">CLOSED</span></div>
+      <section className="cash-totals-grid">
+        <article><span>Opening cash</span><b>Rs. {money(session.opening_cash)}</b></article>
+        <article><span>Cash sales</span><b className="cash-positive">+ Rs. {money(session.cash_sales)}</b></article>
+        <article><span>Cash expenses</span><b className="cash-negative">− Rs. {money(session.cash_expenses)}</b></article>
+        <article><span>Expected cash</span><b>Rs. {money(session.expected_closing_cash)}</b></article>
+        <article><span>Actual cash counted</span><b>Rs. {money(session.actual_closing_cash||"0")}</b></article>
+        <article className="cash-expected"><span>Variance</span><b className={variance!==null&&variance<0?"cash-negative":"cash-positive"}>{variance===null?"—":(variance>0?"+ ":"")+(variance<0?"− ":"")+"Rs. "+money(String(Math.abs(variance)))}</b></article>
+      </section>
+      <small className="bill-footnote">This business day is closed. A new register session can be opened on the next business day.</small>
+    </section>}
+  </div>;
+}
+
 function App() {
   const [auth, setAuth] = useState<{ token: string; user: AuthUser } | null>(null);
   const [active, setActive] = useState<Section>("Dashboard");
@@ -726,7 +830,7 @@ function App() {
         </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav className="nav-list">
-          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses"))).map(({ label, icon: Icon }) => (
+          {navigation.filter(item => (auth.user.role === "owner" || item.label !== "Staff & Usage") && (auth.user.role !== "waiter" || (item.label !== "Bill History" && item.label !== "Expenses" && item.label !== "Cash Closing"))).map(({ label, icon: Icon }) => (
             <button key={label} className={active === label ? "nav-item active" : "nav-item"} onClick={() => setActive(label)}>
               <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
               {label === "Orders" && <i className="nav-count">4</i>}
@@ -755,7 +859,7 @@ function App() {
             <button className="primary-button" onClick={() => setActive("Point of Sale")}><Plus size={17} /> New order</button>
           </div>
 
-          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Dashboard" ? (
+          {active === "Staff & Usage" && auth.user.role === "owner" ? <StaffManagement token={auth.token} /> : active === "Products" ? <ProductManagement token={auth.token} role={auth.user.role} /> : active === "Point of Sale" ? <PointOfSale token={auth.token} /> : active === "Tables" ? <TableManagement token={auth.token} role={auth.user.role} /> : active === "Orders" ? <OrderManagement token={auth.token} role={auth.user.role} /> : active === "Bill History" ? <BillHistory token={auth.token} /> : active === "Expenses" ? <ExpenseManagement token={auth.token} role={auth.user.role} /> : active === "Cash Closing" ? <CashClosing token={auth.token} /> : active === "Dashboard" ? (
             <>
               <div className="preview-notice"><strong>Development preview</strong><span>Dashboard figures and recent orders are sample data. Live database integration is not connected yet.</span></div>
               <div className="stats-grid">
