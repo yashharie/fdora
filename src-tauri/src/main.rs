@@ -2,10 +2,11 @@
 
 use std::{
     env,
+    fs::{self, OpenOptions},
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     path::PathBuf,
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -13,6 +14,27 @@ use std::{
 use tauri::{Manager, Runtime};
 
 struct ApiProcess(Mutex<Option<Child>>);
+
+fn startup_log_path() -> Option<PathBuf> {
+    let local_app_data = env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(local_app_data).join("F DORA").join("logs").join("startup.log"))
+}
+
+fn write_startup_log(message: &str) {
+    let Some(path) = startup_log_path() else {
+        eprintln!("F DORA startup: {message}");
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = writeln!(file, "[{timestamp}] {message}");
+    } else {
+        eprintln!("F DORA startup: {message}");
+    }
+}
 #[cfg(windows)]
 fn read_database_url() -> Option<String> {
     if let Ok(value) = env::var("DATABASE_URL") {
@@ -226,13 +248,11 @@ fn wait_for_api(child: &mut Child) -> Result<(), String> {
 
 fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child>, String> {
     let Some(database_url) = read_database_url() else {
-        eprintln!("F DORA: database credentials are not configured. Run scripts/setup-postgresql.ps1 once to connect an existing local PostgreSQL installation.");
-        return Ok(None);
+        return Err("Database credentials are missing from Windows Credential Manager. The installer may not have completed PostgreSQL/database provisioning. Check %LOCALAPPDATA%\\F DORA\\logs\\startup.log.".to_string());
     };
 
     let Some(executable) = find_api_executable(app) else {
-        eprintln!("F DORA: fdora-api.exe was not found. Set FDORA_API_EXECUTABLE for development or bundle the API executable for release.");
-        return Ok(None);
+        return Err("fdora-api.exe is missing from the installed application resources. Repair or reinstall F DORA.".to_string());
     };
 
     let mut command = Command::new(executable);
@@ -248,6 +268,15 @@ fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+
+    if let Some(path) = startup_log_path() {
+        if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+        if let Ok(log) = OpenOptions::new().create(true).append(true).open(path) {
+            if let Ok(stderr) = log.try_clone() {
+                command.stdout(Stdio::from(log)).stderr(Stdio::from(stderr));
+            }
+        }
     }
 
     let mut child = command
@@ -382,7 +411,7 @@ fn main() {
             let api_process = match start_local_api(app.handle()) {
                 Ok(child) => child,
                 Err(error) => {
-                    eprintln!("F DORA API startup warning: {error}");
+                    write_startup_log(&format!("API startup failed: {error}"));
                     None
                 }
             };
