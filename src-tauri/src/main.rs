@@ -263,7 +263,7 @@ fn api_is_ready() -> bool {
 }
 
 fn wait_for_api(child: &mut Child) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(45);
     while Instant::now() < deadline {
         if let Some(status) = child
             .try_wait()
@@ -276,7 +276,7 @@ fn wait_for_api(child: &mut Child) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err("The API did not become ready within 20 seconds. Check that PostgreSQL is running and DATABASE_URL is configured.".to_string())
+    Err("The local API did not become ready within 45 seconds. Check %LOCALAPPDATA%\\F DORA\\logs\\startup.log for the SQLite or API startup error.".to_string())
 }
 
 fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<ManagedApi>, String> {
