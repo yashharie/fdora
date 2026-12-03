@@ -13,7 +13,65 @@ use std::{
 };
 use tauri::{Manager, Runtime};
 
-struct ApiProcess(Mutex<Option<Child>>);
+struct ApiProcess(Mutex<Option<ManagedApi>>);
+
+struct ManagedApi {
+    child: Child,
+    #[cfg(windows)]
+    _job: Option<WindowsJob>,
+}
+
+#[cfg(windows)]
+struct WindowsJob(isize);
+
+#[cfg(windows)]
+impl WindowsJob {
+    fn attach(child: &Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if configured == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            let assigned = AssignProcessToJobObject(job, child.as_raw_handle() as _);
+            if assigned == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Self(job as isize))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJob {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0 as _);
+            }
+        }
+    }
+}
 
 fn startup_log_path() -> Option<PathBuf> {
     let local_app_data = env::var_os("LOCALAPPDATA")?;
@@ -37,28 +95,24 @@ fn write_startup_log(message: &str) {
 }
 #[cfg(windows)]
 fn read_database_url() -> Option<String> {
-    if let Ok(value) = env::var("DATABASE_URL") {
+    // SQLite: just return the db file path as FDORA_DB_PATH
+    if let Ok(value) = env::var("FDORA_DB_PATH") {
         if !value.trim().is_empty() {
             return Some(value);
         }
     }
-
-    use keyring::Entry;
-    match Entry::new("F DORA", "postgresql-connection")
-        .and_then(|entry| entry.get_password())
-    {
-        Ok(value) if !value.trim().is_empty() => Some(value),
-        Ok(_) => None,
-        Err(error) => {
-            eprintln!("F DORA: database credential is not available in Windows Credential Manager: {error}");
-            None
-        }
+    // Default path
+    if let Ok(appdata) = env::var("APPDATA") {
+        let path = format!("{appdata}\\F DORA\\fdora.db");
+        return Some(path);
     }
+    None
 }
 
 #[cfg(not(windows))]
 fn read_database_url() -> Option<String> {
-    env::var("DATABASE_URL").ok()
+    if let Ok(v) = env::var("FDORA_DB_PATH") { return Some(v); }
+    env::var("HOME").ok().map(|h| format!("{h}/.fdora/fdora.db"))
 }
 
 #[cfg(windows)]
@@ -171,7 +225,7 @@ fn handle_email_worker_command() -> bool {
     };
 
     let mut command = Command::new(executable);
-    command.arg("--email-worker").env("DATABASE_URL", database_url);
+    command.arg("--email-worker").env("FDORA_DB_PATH", database_url);
     if let Some(password) = read_smtp_password() {
         command.env("FDORA_SMTP_PASSWORD", password);
     }
@@ -246,10 +300,15 @@ fn wait_for_api(child: &mut Child) -> Result<(), String> {
     Err("The API did not become ready within 20 seconds. Check that PostgreSQL is running and DATABASE_URL is configured.".to_string())
 }
 
-fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child>, String> {
+fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<ManagedApi>, String> {
     let Some(database_url) = read_database_url() else {
-        return Err("Database credentials are missing from Windows Credential Manager. The installer may not have completed PostgreSQL/database provisioning. Check %LOCALAPPDATA%\\F DORA\\logs\\startup.log.".to_string());
+        return Err("Database credentials are missing. Install F DORA using the installer.".to_string());
     };
+
+    // Ensure the data directory exists before the API tries to open the SQLite file
+    if let Some(parent) = std::path::Path::new(&database_url).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
 
     let Some(executable) = find_api_executable(app) else {
         return Err("fdora-api.exe is missing from the installed application resources. Repair or reinstall F DORA.".to_string());
@@ -257,7 +316,7 @@ fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child
 
     let mut command = Command::new(executable);
     command
-        .env("DATABASE_URL", database_url)
+        .env("FDORA_DB_PATH", database_url)
         .env("FDORA_API_HOST", "127.0.0.1")
         .env("FDORA_API_PORT", "8787");
     if let Some(password) = read_smtp_password() {
@@ -283,13 +342,20 @@ fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<Child
         .spawn()
         .map_err(|error| format!("Could not start the F DORA API: {error}"))?;
 
+    #[cfg(windows)]
+    let job = WindowsJob::attach(&child);
+
     if let Err(error) = wait_for_api(&mut child) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
     }
 
-    Ok(Some(child))
+    Ok(Some(ManagedApi {
+        child,
+        #[cfg(windows)]
+        _job: job,
+    }))
 }
 
 #[tauri::command]
@@ -315,18 +381,18 @@ fn save_smtp_credential(password: String) -> Result<(), String> {
 /// The SMTP password never reaches the API's HTTP surface; it is passed to
 /// the child process through its environment, exactly like the worker does.
 #[tauri::command]
-fn test_smtp_connection() -> Result<String, String> {
+fn test_smtp_connection(app: tauri::AppHandle) -> Result<String, String> {
     let Some(database_url) = read_database_url() else {
         return Err("Database credentials are not configured for this Windows user.".into());
     };
-    let Some(executable) = find_api_executable_standalone() else {
+    let Some(executable) = find_api_executable(&app).or_else(find_api_executable_standalone) else {
         return Err("The F DORA API executable was not found. Reinstall the app.".into());
     };
 
     let mut command = Command::new(executable);
     command
         .arg("--test-smtp")
-        .env("DATABASE_URL", database_url)
+        .env("FDORA_DB_PATH", database_url)
         .stdin(std::process::Stdio::null());
     if let Some(password) = read_smtp_password() {
         command.env("FDORA_SMTP_PASSWORD", password);
@@ -424,9 +490,9 @@ fn main() {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(state) = app_handle.try_state::<ApiProcess>() {
                     if let Ok(mut process) = state.0.lock() {
-                        if let Some(mut child) = process.take() {
-                            let _ = child.kill();
-                            let _ = child.wait();
+                        if let Some(mut managed) = process.take() {
+                            let _ = managed.child.kill();
+                            let _ = managed.child.wait();
                         }
                     }
                 }
