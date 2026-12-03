@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::Mutex,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Manager, Runtime};
 
@@ -29,8 +29,8 @@ fn write_startup_log(message: &str) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-        let _ = writeln!(file, "[{timestamp}] {message}");
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or_default();
+        let _ = writeln!(file, "[unix:{timestamp}] {message}");
     } else {
         eprintln!("F DORA startup: {message}");
     }
