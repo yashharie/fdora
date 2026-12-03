@@ -3,7 +3,7 @@
 use std::{
     env,
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::Write,
     net::{SocketAddr, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -170,39 +170,6 @@ fn find_api_executable_standalone() -> Option<PathBuf> {
         return Some(candidate);
     }
     None
-}
-
-#[cfg(windows)]
-fn handle_credential_setup_command() -> bool {
-    if env::args().nth(1).as_deref() != Some("--store-db-credential") {
-        return false;
-    }
-
-    let mut connection_string = String::new();
-    if std::io::stdin().read_to_string(&mut connection_string).is_err()
-        || connection_string.trim().is_empty()
-    {
-        eprintln!("No database connection string was provided on standard input.");
-        std::process::exit(2);
-    }
-
-    match keyring::Entry::new("F DORA", "postgresql-connection")
-        .and_then(|entry| entry.set_password(connection_string.trim()))
-    {
-        Ok(()) => {
-            println!("F DORA database credentials were saved in Windows Credential Manager.");
-            true
-        }
-        Err(error) => {
-            eprintln!("Could not save F DORA database credentials: {error}");
-            std::process::exit(3);
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn handle_credential_setup_command() -> bool {
-    false
 }
 
 /// CLI mode used by the "F DORA Email Delivery" Windows scheduled task:
@@ -470,9 +437,6 @@ fn clear_auth_token() -> Result<(), String> {
 }
 
 fn main() {
-    if handle_credential_setup_command() {
-        return;
-    }
     if handle_email_worker_command() {
         return;
     }
