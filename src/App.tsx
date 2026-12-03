@@ -34,7 +34,7 @@ async function apiRequest<T>(path: string, body?: unknown, token?: string, metho
 }
 
 function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: AuthUser) => void }) {
-  const [screen, setScreen] = useState<"checking" | "setup" | "credentials" | "login" | "change" | "recover">("checking");
+  const [screen, setScreen] = useState<"checking" | "unavailable" | "setup" | "credentials" | "login" | "change" | "recover">("checking");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [credentials, setCredentials] = useState<SetupCredentials | null>(null);
@@ -45,11 +45,22 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: 
   const [confirmPassword, setConfirmPassword] = useState("");
   const [recovery, setRecovery] = useState({ username: "owner", recovery_key: "" });
 
-  useEffect(() => {
-    apiRequest<{ initialized: boolean }>("/api/v1/auth/setup-status")
-      .then(result => setScreen(result.initialized ? "login" : "setup"))
-      .catch(err => { setError(err instanceof Error ? err.message : "Unable to connect to F DORA."); setScreen("login"); });
-  }, []);
+  async function checkService() {
+    setScreen("checking");
+    setError("");
+    try {
+      const result = await apiRequest<{ initialized: boolean }>("/api/v1/auth/setup-status");
+      setScreen(result.initialized ? "login" : "setup");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Unable to connect to F DORA.";
+      setError(message === "Failed to fetch"
+        ? "The local F DORA service is not running or the database is not ready. Check the installation, then try again."
+        : message);
+      setScreen("unavailable");
+    }
+  }
+
+  useEffect(() => { void checkService(); }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>, action: () => Promise<void>) {
     event.preventDefault(); setBusy(true); setError("");
@@ -98,6 +109,13 @@ function AuthGate({ onAuthenticated }: { onAuthenticated: (token: string, user: 
     <section className="auth-card">
       <div className="auth-brand"><span className="auth-brand-icon"><ChefHat size={27} /></span><div><b>F DORA</b><small>RESTAURANT POS</small></div></div>
       {screen === "checking" ? <div className="auth-message">Connecting to your local restaurant system…</div> : null}
+      {screen === "unavailable" ? <>
+        <div className="auth-eyebrow">LOCAL SERVICE UNAVAILABLE</div><h1>F DORA is not ready</h1>
+        <p className="auth-description">The sign-in service could not connect to the local database. Your Owner account has not been created by this screen yet.</p>
+        <div className="auth-alert">{error || "The local F DORA API is unavailable."}</div>
+        <button className="auth-submit" disabled={busy} onClick={() => { void checkService(); }}>Retry connection</button>
+        <p className="auth-description">If this continues after restarting the computer, the installation may need repair. Do not reinstall or delete the database before backing up your restaurant data.</p>
+      </> : null}
       {screen === "setup" ? <>
         <div className="auth-eyebrow">WELCOME TO F DORA</div><h1>Set up your restaurant</h1><p className="auth-description">Create the Owner account for this installation. This is a one-time setup and public registration is disabled.</p>
         <form onSubmit={event => submit(event, initialize)}>{field("Owner recovery email", email, setEmail, "email", "you@example.com")}<button className="auth-submit" disabled={busy}>{busy ? "Setting up…" : "Create Owner account"}</button></form>
