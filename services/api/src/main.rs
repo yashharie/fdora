@@ -10,7 +10,7 @@ use axum::{
 };
 use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 use sqlx::{sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions}, FromRow, SqlitePool};
 use std::{env, io::Read, net::SocketAddr, time::Duration};
 use tower_http::trace::TraceLayer;
@@ -1709,6 +1709,69 @@ fn print_json(value: &impl serde::Serialize) {
     println!("{}", serde_json::to_string(value).unwrap_or_else(|_| "{}".into()));
 }
 
+/// SQLx hashes migration files byte-for-byte. Windows checkouts/builds can
+/// differ only in CRLF vs LF line endings, which must not make an already
+/// applied schema look modified. Repair only that exact, content-equivalent
+/// case; never rewrite a checksum when SQL statements differ.
+static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations_sqlite");
+
+async fn repair_line_ending_checksum_mismatches(db: &SqlitePool) -> anyhow::Result<()> {
+    let migration_table_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations'",
+    )
+    .fetch_one(db)
+    .await?;
+
+    if migration_table_exists == 0 {
+        return Ok(());
+    }
+
+    for migration in SQLITE_MIGRATOR.iter() {
+        let stored_checksum: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT checksum FROM _sqlx_migrations WHERE version = ?1",
+        )
+        .bind(migration.version)
+        .fetch_optional(db)
+        .await?;
+
+        let Some(stored_checksum) = stored_checksum else {
+            continue;
+        };
+        let expected_checksum = migration.checksum.as_ref();
+        if stored_checksum.as_slice() == expected_checksum {
+            continue;
+        }
+
+        let normalized_lf = migration.sql.replace("\r\n", "\n").replace('\r', "\n");
+        let normalized_crlf = normalized_lf.replace("\n", "\r\n");
+        let lf_checksum = Sha384::digest(normalized_lf.as_bytes()).to_vec();
+        let crlf_checksum = Sha384::digest(normalized_crlf.as_bytes()).to_vec();
+
+        if stored_checksum != lf_checksum && stored_checksum != crlf_checksum {
+            anyhow::bail!(
+                "Database migration {} checksum does not match the installed migration, even after line-ending normalization. The database was not modified. Back up the database and investigate the schema before repair.",
+                migration.version
+            );
+        }
+
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET checksum = ?1 WHERE version = ?2 AND checksum = ?3",
+        )
+        .bind(expected_checksum)
+        .bind(migration.version)
+        .bind(&stored_checksum)
+        .execute(db)
+        .await?;
+
+        tracing::warn!(
+            migration_version = migration.version,
+            "Repaired SQLx migration checksum caused only by Windows/Linux line-ending differences"
+        );
+    }
+
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -1732,7 +1795,8 @@ async fn main() -> anyhow::Result<()> {
     match first_argument.as_deref() {
         Some("--email-worker") => {
             let db = connect_database(&db_path).await?;
-            sqlx::migrate!("./migrations_sqlite").run(&db).await?;
+            repair_line_ending_checksum_mismatches(&db).await?;
+            SQLITE_MIGRATOR.run(&db).await?;
             match email::run_pass(&db).await {
                 Ok(summary) => { print_json(&summary); return Ok(()); }
                 Err(error) => { print_json(&serde_json::json!({"error":format!("{error:#}")})); return Err(error); }
@@ -1754,7 +1818,8 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let db = connect_database(&db_path).await?;
-    sqlx::migrate!("./migrations_sqlite").run(&db).await?;
+    repair_line_ending_checksum_mismatches(&db).await?;
+    SQLITE_MIGRATOR.run(&db).await?;
 
     tokio::spawn(email::run_scheduler(db.clone()));
 
