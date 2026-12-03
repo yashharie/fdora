@@ -11,7 +11,7 @@ use axum::{
 use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{sqlite::SqlitePoolOptions, FromRow, SqlitePool};
+use sqlx::{sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions}, FromRow, SqlitePool};
 use std::{env, io::Read, net::SocketAddr, time::Duration};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -1688,15 +1688,21 @@ async fn create_database_backup(State(state): State<AppState>, headers: HeaderMa
 // ---------------------------------------------------------------------------
 
 async fn connect_database(db_path: &str) -> anyhow::Result<SqlitePool> {
-    let url = format!("sqlite:{db_path}?mode=rwc");
-    let db = SqlitePoolOptions::new()
+    // Pass the filesystem path directly to SQLx. Interpolating a Windows path
+    // into a SQLite URL can misparse drive letters, backslashes and spaces.
+    // The filename API handles native Windows and Unix paths safely.
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(10));
+
+    SqlitePoolOptions::new()
         .max_connections(1)
-        .connect(&url)
-        .await?;
-    // Enable WAL mode for better concurrent read performance
-    sqlx::query("PRAGMA journal_mode=WAL").execute(&db).await.ok();
-    sqlx::query("PRAGMA foreign_keys=ON").execute(&db).await.ok();
-    Ok(db)
+        .connect_with(options)
+        .await
+        .map_err(Into::into)
 }
 
 fn print_json(value: &impl serde::Serialize) {
