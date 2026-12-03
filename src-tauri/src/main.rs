@@ -252,16 +252,28 @@ fn handle_email_worker_command() -> bool {
 fn find_api_executable<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
     if let Ok(path) = env::var("FDORA_API_EXECUTABLE") {
         let path = PathBuf::from(path);
-        if path.is_file() {
-            return Some(path);
+        if path.is_file() { return Some(path); }
+    }
+
+    // Check Tauri resource directory (installed/bundled path)
+    if let Some(path) = app.path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("fdora-api.exe"))
+        .filter(|p| p.is_file())
+    {
+        return Some(path);
+    }
+
+    // Fallback: look next to the desktop executable (dev builds)
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("fdora-api.exe");
+            if candidate.is_file() { return Some(candidate); }
         }
     }
 
-    app.path()
-        .resource_dir()
-        .ok()
-        .map(|directory| directory.join("fdora-api.exe"))
-        .filter(|path| path.is_file())
+    None
 }
 
 fn api_is_ready() -> bool {
