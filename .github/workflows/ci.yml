@@ -73,41 +73,24 @@ jobs:
       - name: Generate Windows application icon
         shell: pwsh
         run: ./scripts/generate-windows-icon.ps1
-      - name: Create vendor stub for compile check
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path vendor -Force | Out-Null
-          [System.IO.File]::WriteAllBytes("vendor/postgresql-17-setup.exe", [byte[]]@(0x4D, 0x5A))
       - name: Build API resource for Tauri
         run: cargo build --release --manifest-path services/api/Cargo.toml
       - name: Check Windows desktop app
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
-  postgres-migrations:
-    name: PostgreSQL migration integration check
+  sqlite-migrations:
+    name: SQLite migration check
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: fdora_test
-          POSTGRES_PASSWORD: fdora_test_password
-          POSTGRES_DB: fdora_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U fdora_test -d fdora_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
       - name: Install SQLx CLI
-        run: cargo install sqlx-cli --version 0.8.6 --no-default-features --features rustls,postgres --locked
-      - name: Apply database migrations
-        env:
-          DATABASE_URL: postgres://fdora_test:fdora_test_password@127.0.0.1:5432/fdora_test
-        run: sqlx migrate run --source services/api/migrations
+        run: cargo install sqlx-cli --version 0.8.6 --no-default-features --features rustls,sqlite --locked
+      - name: Apply SQLite migrations
+        run: |
+          sqlx database create --database-url "sqlite:./test.db"
+          sqlx migrate run --source services/api/migrations_sqlite --database-url "sqlite:./test.db"
