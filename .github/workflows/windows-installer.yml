@@ -43,8 +43,13 @@ jobs:
             throw "The NSIS installer was not produced."
           }
           foreach ($file in $files) {
-            if ($file.Length -lt 50MB) {
+            # Compact Tauri installers can be only a few MiB; do not reject
+            # a valid installer using an arbitrary 50 MiB minimum.
+            if ($file.Length -lt 1MB) {
               throw "Installer $($file.Name) is unexpectedly small ($($file.Length) bytes)."
+            }
+            if ($file.Length -gt 500MB) {
+              throw "Installer $($file.Name) is unexpectedly large ($($file.Length) bytes)."
             }
             Get-FileHash $file.FullName -Algorithm SHA256 | Format-List
           }
