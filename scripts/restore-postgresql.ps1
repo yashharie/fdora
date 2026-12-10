@@ -29,6 +29,10 @@ if(Test-Path $checksumPath -PathType Leaf){
 function Find-PgTool([string]$Name){
  $cmd=Get-Command "$Name.exe" -ErrorAction SilentlyContinue
  if($cmd){return $cmd.Source}
+ foreach($bundledDir in @("$env:ProgramFiles\F DORA\pgsql\bin", "$env:LOCALAPPDATA\Programs\F DORA\pgsql\bin")){
+  $bundled=Join-Path $bundledDir "$Name.exe"
+  if(Test-Path $bundled){return $bundled}
+ }
  if($env:ProgramFiles){
   $found=Get-ChildItem (Join-Path $env:ProgramFiles "PostgreSQL") -Filter "$Name.exe" -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
   if($found){return $found.FullName}

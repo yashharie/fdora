@@ -20,6 +20,7 @@ struct SmtpSettings {
 
 struct ClaimedJob {
     id: String,
+    job_type: String,
     business_date: String,
     attempt_count: i32,
 }
@@ -83,13 +84,53 @@ async fn recover_stale_leases(db: &SqlitePool) -> anyhow::Result<u64> {
     Ok(result.rows_affected())
 }
 
+fn is_month_end(date_str: &str) -> bool {
+    let parts: Vec<&str> = date_str.split('-').collect();
+    if parts.len() != 3 { return false; }
+    let Ok(y) = parts[0].parse::<i32>() else { return false };
+    let Ok(m) = parts[1].parse::<u32>() else { return false };
+    let Ok(d) = parts[2].parse::<u32>() else { return false };
+    let last_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) { 29 } else { 28 },
+        _ => return false,
+    };
+    d == last_day
+}
+
+fn job_date_range(job_type: &str, business_date: &str) -> (String, String, &'static str) {
+    match job_type {
+        "monthly_report" => {
+            let from = format!("{}-01", &business_date[..7]);
+            (from, business_date.to_string(), "Monthly Report")
+        }
+        "yearly_report" => {
+            let from = format!("{}-01-01", &business_date[..4]);
+            (from, business_date.to_string(), "Yearly Report")
+        }
+        _ => (business_date.to_string(), business_date.to_string(), "Daily Report"),
+    }
+}
+
 async fn create_due_job(db: &SqlitePool, settings: &SmtpSettings) -> anyhow::Result<bool> {
     let business_date = target_business_date(settings);
-    let id = Uuid::new_v4().to_string();
-    let result = sqlx::query(
-        "INSERT OR IGNORE INTO email_delivery_jobs(id,job_type,business_date,recipient_email) VALUES(?1,'daily_report',?2,?3)",
-    ).bind(&id).bind(&business_date).bind(&settings.recipient_email).execute(db).await.context("failed to queue delivery job")?;
-    Ok(result.rows_affected() > 0)
+    let mut created_any = false;
+    let mut types = vec!["daily_report"];
+    if is_month_end(&business_date) {
+        types.push("monthly_report");
+    }
+    if business_date.ends_with("-12-31") {
+        types.push("yearly_report");
+    }
+    for jt in types {
+        let id = Uuid::new_v4().to_string();
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO email_delivery_jobs(id,job_type,business_date,recipient_email) VALUES(?1,?2,?3,?4)",
+        ).bind(&id).bind(jt).bind(&business_date).bind(&settings.recipient_email).execute(db).await.context("failed to queue delivery job")?;
+        if result.rows_affected() > 0 { created_any = true; }
+    }
+    Ok(created_any)
 }
 
 async fn claim_due_job(db: &SqlitePool) -> anyhow::Result<Option<ClaimedJob>> {
@@ -98,10 +139,10 @@ async fn claim_due_job(db: &SqlitePool) -> anyhow::Result<Option<ClaimedJob>> {
          WHERE id=(SELECT id FROM email_delivery_jobs WHERE status IN ('pending','failed') AND next_attempt_at<=datetime('now') ORDER BY next_attempt_at,created_at LIMIT 1)",
     ).execute(db).await.context("failed to claim delivery job")?;
     if result.rows_affected() == 0 { return Ok(None); }
-    let job = sqlx::query_as::<_, (String, String, i32)>(
-        "SELECT id,business_date,attempt_count FROM email_delivery_jobs WHERE status='processing' AND locked_at>=datetime('now','-5 seconds') ORDER BY locked_at DESC LIMIT 1",
+    let job = sqlx::query_as::<_, (String, String, String, i32)>(
+        "SELECT id,job_type,business_date,attempt_count FROM email_delivery_jobs WHERE status='processing' AND locked_at>=datetime('now','-5 seconds') ORDER BY locked_at DESC LIMIT 1",
     ).fetch_optional(db).await.context("failed to read claimed job")?;
-    Ok(job.map(|(id, business_date, attempt_count)| ClaimedJob { id, business_date, attempt_count }))
+    Ok(job.map(|(id, job_type, business_date, attempt_count)| ClaimedJob { id, job_type, business_date, attempt_count }))
 }
 
 async fn mark_sent(db: &SqlitePool, job_id: &str) -> anyhow::Result<()> {
@@ -143,32 +184,110 @@ fn json_count(v: &Value, k: &str) -> u32 { v.get(k).and_then(|x| x.as_u64()).unw
 fn report_rows(v: &Value, k: &str) -> Vec<Value> { v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default() }
 
 fn build_xlsx(report: &Value, restaurant_name: &str) -> anyhow::Result<Vec<u8>> {
-    use rust_xlsxwriter::Workbook;
+    use rust_xlsxwriter::{Format, Workbook};
     let mut wb = Workbook::new();
+    let bold = Format::new().set_bold();
     let summary = &report["summary"];
     let date = json_str(report, "from");
+    let to_date = json_str(report, "to");
+    let generated_at = report.get("generated_at").and_then(|x| x.as_str()).unwrap_or("");
     let sheet = wb.add_worksheet();
     sheet.set_name("Summary")?;
-    sheet.write(0, 0, format!("{restaurant_name} — Daily Report"))?;
-    let mut row = 2u32;
-    for (label, value) in [("Business date", date.clone()), ("Sales (LKR)", json_str(summary, "sales")), ("Paid bills", json_count(summary, "bill_count").to_string()), ("Average bill (LKR)", json_str(summary, "average_bill")), ("Recorded expenses (LKR)", json_str(summary, "expenses")), ("Sales less expenses (LKR)", json_str(summary, "sales_less_expenses"))] {
-        sheet.write(row, 0, label)?; sheet.write(row, 1, value.as_str())?; row += 1;
+    sheet.set_column_width(0, 32)?;
+    sheet.set_column_width(1, 28)?;
+    sheet.write_with_format(0, 0, format!("{restaurant_name} — Financial Report"), &bold)?;
+    sheet.write(1, 0, "Report period")?; sheet.write(1, 1, format!("{date} to {to_date}"))?;
+    sheet.write(2, 0, "Generated at (Asia/Colombo)")?; sheet.write(2, 1, generated_at)?;
+    let mut row = 4u32;
+    for (label, value) in [
+        ("Business date", date.clone()),
+        ("Cash In / Opening float (LKR)", json_str(summary, "cash_in_opening")),
+        ("Sales (LKR)", json_str(summary, "sales")),
+        ("Paid bills", json_count(summary, "bill_count").to_string()),
+        ("Average bill (LKR)", json_str(summary, "average_bill")),
+        ("Recorded expenses (LKR)", json_str(summary, "expenses")),
+        ("Sales less expenses (LKR)", json_str(summary, "sales_less_expenses")),
+    ] {
+        sheet.write_with_format(row, 0, label, &bold)?; sheet.write(row, 1, value.as_str())?; row += 1;
+    }
+    let sheet = wb.add_worksheet(); sheet.set_name("Cash In & Closing")?;
+    for (c, h) in ["Business date","Opened at","Opened by","Opening cash (Cash In)","Cash sales","Cash expenses","Expected","Actual","Variance","Closed by","Closed at"].iter().enumerate() {
+        sheet.set_column_width(c as u16, 20)?;
+        sheet.write_with_format(0, c as u16, *h, &bold)?;
+    }
+    for (i, e) in report_rows(report,"cash_sessions").iter().enumerate() {
+        let r = i as u32+1;
+        sheet.write(r,0,json_str(e,"business_date"))?;
+        sheet.write(r,1,e.get("opened_at").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,2,e.get("opened_by").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write_number(r,3,json_num(e,"opening_cash"))?;
+        sheet.write_number(r,4,json_num(e,"cash_sales"))?;
+        sheet.write_number(r,5,json_num(e,"cash_expenses"))?;
+        sheet.write_number(r,6,json_num(e,"expected_closing_cash"))?;
+        sheet.write_number(r,7,json_num(e,"actual_closing_cash"))?;
+        sheet.write_number(r,8,json_num(e,"variance"))?;
+        sheet.write(r,9,e.get("closed_by").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,10,e.get("closed_at").and_then(|x| x.as_str()).unwrap_or(""))?;
+    }
+    let sheet = wb.add_worksheet(); sheet.set_name("Order Payments")?;
+    for (c, h) in ["Bill No.","Order No.","Date","Time","Service Type","Customer","Payment Mode","Items","Subtotal (LKR)","Total Bill (LKR)","Given Money (LKR)","Balance / Change (LKR)","Cashier"].iter().enumerate() {
+        sheet.set_column_width(c as u16, if c == 7 { 32 } else { 18 })?;
+        sheet.write_with_format(0, c as u16, *h, &bold)?;
+    }
+    for (i, e) in report_rows(report,"order_payments").iter().enumerate() {
+        let r = i as u32+1;
+        let paid_at = e.get("paid_at").and_then(|x| x.as_str()).unwrap_or("");
+        let mut dt_parts = paid_at.splitn(2, ' ');
+        let d_part = dt_parts.next().unwrap_or(paid_at);
+        let t_part = dt_parts.next().unwrap_or("");
+        sheet.write(r,0,format!("FD-{:04}", json_count(e,"bill_number")))?;
+        sheet.write(r,1,format!("#{}", json_count(e,"order_number")))?;
+        sheet.write(r,2,d_part)?;
+        sheet.write(r,3,t_part)?;
+        sheet.write(r,4,if e.get("order_type").and_then(|x| x.as_str()) == Some("dine_in") { "Dine In" } else { "Takeaway" })?;
+        sheet.write(r,5,e.get("customer_name").and_then(|x| x.as_str()).unwrap_or("Guest"))?;
+        sheet.write(r,6,e.get("payment_method").and_then(|x| x.as_str()).unwrap_or("").to_uppercase())?;
+        sheet.write(r,7,e.get("items_summary").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write_number(r,8,json_num(e,"subtotal"))?;
+        sheet.write_number(r,9,json_num(e,"total_amount"))?;
+        sheet.write_number(r,10,json_num(e,"amount_received"))?;
+        sheet.write_number(r,11,json_num(e,"change_given"))?;
+        sheet.write(r,12,e.get("cashier_name").and_then(|x| x.as_str()).unwrap_or(""))?;
+    }
+    let sheet = wb.add_worksheet(); sheet.set_name("Expenses Detail")?;
+    for (c, h) in ["Expense #","Date & Time","Category","Description","Method","Amount (LKR)","Status","Receipt Ref","Recorded by","Cancellation reason"].iter().enumerate() {
+        sheet.set_column_width(c as u16, if c == 3 { 30 } else { 18 })?;
+        sheet.write_with_format(0, c as u16, *h, &bold)?;
+    }
+    for (i, e) in report_rows(report,"expenses_detail").iter().enumerate() {
+        let r = i as u32+1;
+        sheet.write_number(r,0,json_count(e,"expense_number") as f64)?;
+        sheet.write(r,1,e.get("recorded_at").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,2,e.get("category").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,3,e.get("description").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,4,e.get("method").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write_number(r,5,json_num(e,"amount"))?;
+        sheet.write(r,6,e.get("status").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,7,e.get("receipt_reference").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,8,e.get("recorded_by").and_then(|x| x.as_str()).unwrap_or(""))?;
+        sheet.write(r,9,e.get("cancellation_reason").and_then(|x| x.as_str()).unwrap_or(""))?;
     }
     let sheet = wb.add_worksheet(); sheet.set_name("Daily Sales")?;
-    sheet.write(0,0,"Date")?; sheet.write(0,1,"Sales (LKR)")?; sheet.write(0,2,"Bills")?;
-    for (i, day) in report_rows(report,"daily").iter().enumerate() { let r = i as u32+1; sheet.write(r,0,json_str(day,"date"))?; sheet.write_number(r,1,json_num(day,"sales"))?; sheet.write_number(r,2,json_count(day,"bills") as f64)?; }
-    let sheet = wb.add_worksheet(); sheet.set_name("Payments")?;
-    sheet.write(0,0,"Method")?; sheet.write(0,1,"Amount (LKR)")?; sheet.write(0,2,"Transactions")?;
+    sheet.set_column_width(0, 16)?; sheet.set_column_width(1, 16)?; sheet.set_column_width(2, 12)?; sheet.set_column_width(3, 16)?;
+    sheet.write_with_format(0,0,"Date",&bold)?; sheet.write_with_format(0,1,"Sales (LKR)",&bold)?; sheet.write_with_format(0,2,"Bills",&bold)?; sheet.write_with_format(0,3,"Expenses (LKR)",&bold)?;
+    for (i, day) in report_rows(report,"daily").iter().enumerate() { let r = i as u32+1; sheet.write(r,0,json_str(day,"date"))?; sheet.write_number(r,1,json_num(day,"sales"))?; sheet.write_number(r,2,json_count(day,"bills") as f64)?; sheet.write_number(r,3,json_num(day,"expenses"))?; }
+    let sheet = wb.add_worksheet(); sheet.set_name("Payments Summary")?;
+    sheet.set_column_width(0, 18)?; sheet.set_column_width(1, 18)?; sheet.set_column_width(2, 14)?;
+    sheet.write_with_format(0,0,"Method",&bold)?; sheet.write_with_format(0,1,"Amount (LKR)",&bold)?; sheet.write_with_format(0,2,"Transactions",&bold)?;
     for (i, e) in report_rows(report,"payment_breakdown").iter().enumerate() { let r = i as u32+1; sheet.write(r,0,json_str(e,"method"))?; sheet.write_number(r,1,json_num(e,"amount"))?; sheet.write_number(r,2,json_count(e,"transactions") as f64)?; }
-    let sheet = wb.add_worksheet(); sheet.set_name("Service")?;
-    sheet.write(0,0,"Service")?; sheet.write(0,1,"Amount (LKR)")?; sheet.write(0,2,"Bills")?;
+    let sheet = wb.add_worksheet(); sheet.set_name("Service Summary")?;
+    sheet.set_column_width(0, 18)?; sheet.set_column_width(1, 18)?; sheet.set_column_width(2, 14)?;
+    sheet.write_with_format(0,0,"Service",&bold)?; sheet.write_with_format(0,1,"Amount (LKR)",&bold)?; sheet.write_with_format(0,2,"Bills",&bold)?;
     for (i, e) in report_rows(report,"service_breakdown").iter().enumerate() { let r = i as u32+1; sheet.write(r,0,json_str(e,"service"))?; sheet.write_number(r,1,json_num(e,"amount"))?; sheet.write_number(r,2,json_count(e,"bills") as f64)?; }
-    let sheet = wb.add_worksheet(); sheet.set_name("Expenses")?;
-    sheet.write(0,0,"Category")?; sheet.write(0,1,"Amount (LKR)")?; sheet.write(0,2,"Records")?;
+    let sheet = wb.add_worksheet(); sheet.set_name("Expense Categories")?;
+    sheet.set_column_width(0, 22)?; sheet.set_column_width(1, 18)?; sheet.set_column_width(2, 14)?;
+    sheet.write_with_format(0,0,"Category",&bold)?; sheet.write_with_format(0,1,"Amount (LKR)",&bold)?; sheet.write_with_format(0,2,"Records",&bold)?;
     for (i, e) in report_rows(report,"expense_breakdown").iter().enumerate() { let r = i as u32+1; sheet.write(r,0,json_str(e,"category"))?; sheet.write_number(r,1,json_num(e,"amount"))?; sheet.write_number(r,2,json_count(e,"records") as f64)?; }
-    let sheet = wb.add_worksheet(); sheet.set_name("Cash Closing")?;
-    for (c, h) in ["Business date","Opening","Cash sales","Cash expenses","Expected","Actual","Variance","Closed at"].iter().enumerate() { sheet.write(0, c as u16, *h)?; }
-    for (i, e) in report_rows(report,"cash_sessions").iter().enumerate() { let r = i as u32+1; sheet.write(r,0,json_str(e,"business_date"))?; sheet.write_number(r,1,json_num(e,"opening_cash"))?; sheet.write_number(r,2,json_num(e,"cash_sales"))?; sheet.write_number(r,3,json_num(e,"cash_expenses"))?; sheet.write_number(r,4,json_num(e,"expected_closing_cash"))?; sheet.write_number(r,5,json_num(e,"actual_closing_cash"))?; sheet.write_number(r,6,json_num(e,"variance"))?; sheet.write(r,7,json_str(e,"closed_at"))?; }
     Ok(wb.save_to_buffer()?.to_vec())
 }
 
@@ -221,27 +340,44 @@ fn build_transport(s: &SmtpSettings, password: &str) -> anyhow::Result<lettre::A
         let params = TlsParameters::new(s.smtp_host.clone()).map_err(|e| anyhow!("TLS error: {e}"))?;
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(s.smtp_host.clone()).port(s.smtp_port as u16).tls(Tls::Wrapper(params)).credentials(creds).build()
     } else {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(&s.smtp_host).map_err(|e| anyhow!("SMTP relay: {e}"))?.port(s.smtp_port as u16).credentials(creds).build()
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&s.smtp_host).map_err(|e| anyhow!("SMTP relay: {e}"))?.port(s.smtp_port as u16).credentials(creds).build()
     };
     Ok(t)
 }
 
-async fn send_report_email(s: &SmtpSettings, password: &str, report: &Value, restaurant_name: &str) -> anyhow::Result<()> {
+fn parse_recipient_mailboxes(raw: &str) -> anyhow::Result<Vec<lettre::message::Mailbox>> {
+    let mut out = Vec::new();
+    for part in raw.split([',', ';']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mb: lettre::message::Mailbox = trimmed.parse().map_err(|_| anyhow!("invalid recipient email: {trimmed}"))?;
+        out.push(mb);
+    }
+    if out.is_empty() {
+        return Err(anyhow!("invalid recipient email"));
+    }
+    Ok(out)
+}
+
+async fn send_report_email(s: &SmtpSettings, password: &str, report: &Value, restaurant_name: &str, label: &str) -> anyhow::Result<()> {
     use lettre::{AsyncTransport, Message, message::{header::ContentType, Attachment, Mailbox, MultiPart}};
     let from: Mailbox = format!("{} <{}>", restaurant_name, s.sender_email).parse().map_err(|_| anyhow!("invalid sender email"))?;
-    let to: Mailbox = s.recipient_email.clone().parse().map_err(|_| anyhow!("invalid recipient email"))?;
-    let date = json_str(report, "from");
+    let recipients = parse_recipient_mailboxes(&s.recipient_email)?;
+    let from_date = json_str(report, "from");
+    let to_date = json_str(report, "to");
+    let period_tag = if from_date == to_date { from_date.clone() } else { format!("{from_date}-to-{to_date}") };
     let html = html_body(report, restaurant_name);
-    let plain = format!("{restaurant_name} daily report for {date}.\nSales: Rs. {}\nPaid bills: {}\nExpenses: Rs. {}\n", json_str(&report["summary"],"sales"), json_count(&report["summary"],"bill_count"), json_str(&report["summary"],"expenses"));
+    let plain = format!("{restaurant_name} {label} ({from_date} to {to_date}).\nSales: Rs. {}\nPaid bills: {}\nExpenses: Rs. {}\n", json_str(&report["summary"],"sales"), json_count(&report["summary"],"bill_count"), json_str(&report["summary"],"expenses"));
     let xlsx_bytes = build_xlsx(report, restaurant_name)?;
     let xlsx_ct: ContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".parse().map_err(|_| anyhow!("bad ct"))?;
-    let mut mixed = MultiPart::mixed().singlepart(Attachment::new(format!("fdora-report-{date}.xlsx")).body(xlsx_bytes, xlsx_ct));
-    if let Some(pdf_bytes) = build_pdf(report, restaurant_name) {
-        let pdf_ct: ContentType = "application/pdf".parse().map_err(|_| anyhow!("bad ct"))?;
-        mixed = mixed.singlepart(Attachment::new(format!("fdora-report-{date}.pdf")).body(pdf_bytes, pdf_ct));
+    let mixed = MultiPart::mixed().singlepart(Attachment::new(format!("fdora-{}-{period_tag}.xlsx", label.to_lowercase().replace(' ', "-"))).body(xlsx_bytes, xlsx_ct));
+    let mut builder = Message::builder().from(from).subject(format!("{restaurant_name} - {label} ({period_tag})"));
+    for to in recipients {
+        builder = builder.to(to);
     }
-    let email = Message::builder().from(from).to(to).subject(format!("{restaurant_name} - daily report {date}"))
-        .multipart(mixed.multipart(MultiPart::alternative_plain_html(plain, html))).map_err(|e| anyhow!("build email: {e}"))?;
+    let email = builder.multipart(mixed.multipart(MultiPart::alternative_plain_html(plain, html))).map_err(|e| anyhow!("build email: {e}"))?;
     build_transport(s, password)?.send(email).await.map_err(|e| anyhow!("SMTP send failed: {e}"))?;
     Ok(())
 }
@@ -249,8 +385,12 @@ async fn send_report_email(s: &SmtpSettings, password: &str, report: &Value, res
 async fn send_test_email(s: &SmtpSettings, password: &str, restaurant_name: &str) -> anyhow::Result<()> {
     use lettre::{AsyncTransport, Message, message::{Mailbox, SinglePart, header::ContentType}};
     let from: Mailbox = format!("{} <{}>", restaurant_name, s.sender_email).parse().map_err(|_| anyhow!("invalid sender email"))?;
-    let to: Mailbox = s.recipient_email.clone().parse().map_err(|_| anyhow!("invalid recipient email"))?;
-    let email = Message::builder().from(from).to(to).subject(format!("{restaurant_name} - SMTP connection test"))
+    let recipients = parse_recipient_mailboxes(&s.recipient_email)?;
+    let mut builder = Message::builder().from(from).subject(format!("{restaurant_name} - SMTP connection test"));
+    for to in recipients {
+        builder = builder.to(to);
+    }
+    let email = builder
         .singlepart(SinglePart::builder().header(ContentType::TEXT_PLAIN).body("This is a test message from F DORA. SMTP is configured correctly.".to_string()))
         .map_err(|e| anyhow!("build email: {e}"))?;
     build_transport(s, password)?.send(email).await.map_err(|e| anyhow!("SMTP send failed: {e}"))?;
@@ -259,7 +399,7 @@ async fn send_test_email(s: &SmtpSettings, password: &str, restaurant_name: &str
 
 async fn restaurant_name(db: &SqlitePool) -> String {
     sqlx::query_scalar("SELECT restaurant_name FROM restaurant_settings WHERE singleton_id=1")
-        .fetch_one(db).await.unwrap_or_else(|_| "F DORA".to_string())
+        .fetch_one(db).await.unwrap_or_else(|_| "Foodora Restaurant".to_string())
 }
 
 pub async fn test_smtp(db: &SqlitePool) -> anyhow::Result<String> {
@@ -291,10 +431,11 @@ pub async fn run_pass(db: &SqlitePool) -> anyhow::Result<DeliverySummary> {
         let result = match smtp_password() {
             None => Err(anyhow!("SMTP password not configured")),
             Some(password) => {
-                let report = crate::report_payload(db, &job.business_date, &job.business_date).await
+                let (from_date, to_date, label) = job_date_range(&job.job_type, &job.business_date);
+                let report = crate::report_payload(db, &from_date, &to_date).await
                     .map_err(|_| anyhow!("could not generate report data"))?;
                 let name = restaurant_name(db).await;
-                send_report_email(&settings, &password, &report, &name).await
+                send_report_email(&settings, &password, &report, &name, label).await
             }
         };
         match result {

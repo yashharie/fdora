@@ -153,6 +153,37 @@ fn read_stored_auth_token() -> Option<String> {
     None
 }
 
+#[cfg(all(windows, not(debug_assertions)))]
+const EMBEDDED_API_EXE: &[u8] = include_bytes!("../../services/api/target/release/fdora-api.exe");
+
+#[cfg(all(windows, not(debug_assertions)))]
+fn extract_embedded_api_executable() -> Option<PathBuf> {
+    let local_app_data = env::var_os("LOCALAPPDATA")?;
+    let bin_dir = PathBuf::from(local_app_data).join("F DORA").join("bin");
+    if fs::create_dir_all(&bin_dir).is_err() {
+        return None;
+    }
+    let target = bin_dir.join(format!("fdora-api-{}.exe", env!("CARGO_PKG_VERSION")));
+    let needs_write = match fs::metadata(&target) {
+        Ok(meta) => meta.len() != EMBEDDED_API_EXE.len() as u64,
+        Err(_) => true,
+    };
+    if needs_write {
+        let tmp = bin_dir.join(format!("fdora-api-{}.exe.tmp", std::process::id()));
+        if fs::write(&tmp, EMBEDDED_API_EXE).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return None;
+        }
+        if fs::rename(&tmp, &target).is_err() {
+            let _ = fs::remove_file(&tmp);
+            if !target.is_file() {
+                return None;
+            }
+        }
+    }
+    Some(target)
+}
+
 /// Locates the bundled API executable for CLI modes that run before the
 /// Tauri app (and therefore without an AppHandle): the FDORA_API_EXECUTABLE
 /// override first, then the API executable installed next to this binary.
@@ -163,11 +194,17 @@ fn find_api_executable_standalone() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let executable = env::current_exe().ok()?;
-    let directory = executable.parent()?;
-    let candidate = directory.join("fdora-api.exe");
-    if candidate.is_file() {
-        return Some(candidate);
+    if let Ok(executable) = env::current_exe() {
+        if let Some(directory) = executable.parent() {
+            let candidate = directory.join("fdora-api.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    #[cfg(all(windows, not(debug_assertions)))]
+    if let Some(path) = extract_embedded_api_executable() {
+        return Some(path);
     }
     None
 }
@@ -265,12 +302,18 @@ fn find_api_executable<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf>
         return Some(path);
     }
 
-    // Fallback: look next to the desktop executable (dev builds)
+    // Fallback: look next to the desktop executable (dev builds or side-by-side portable copy)
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join("fdora-api.exe");
             if candidate.is_file() { return Some(candidate); }
         }
+    }
+
+    // Fallback for standalone single-exe execution in release builds
+    #[cfg(all(windows, not(debug_assertions)))]
+    if let Some(path) = extract_embedded_api_executable() {
+        return Some(path);
     }
 
     None
@@ -309,7 +352,7 @@ fn wait_for_api(child: &mut Child) -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err("The API did not become ready within 20 seconds. Check that PostgreSQL is running and DATABASE_URL is configured.".to_string())
+    Err("The API did not become ready within 20 seconds. Check %LOCALAPPDATA%\\F DORA\\logs\\startup.log for details.".to_string())
 }
 
 fn start_local_api<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<Option<ManagedApi>, String> {

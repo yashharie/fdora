@@ -32,8 +32,10 @@ if ($Remove) {
 
 if (-not $ExecutablePath) {
     $candidates = @(
-        (Join-Path $env:LOCALAPPDATA "Programs\F DORA\F DORA.exe"),
-        "C:\Program Files\F DORA\F DORA.exe"
+        "C:\Program Files\F DORA\fdora-desktop.exe",
+        (Join-Path $env:LOCALAPPDATA "Programs\F DORA\fdora-desktop.exe"),
+        "C:\Program Files\F DORA\F DORA.exe",
+        (Join-Path $env:LOCALAPPDATA "Programs\F DORA\F DORA.exe")
     )
     foreach ($candidate in $candidates) {
         if (Test-Path $candidate) { $ExecutablePath = $candidate; break }
@@ -41,7 +43,7 @@ if (-not $ExecutablePath) {
 }
 
 if (-not $ExecutablePath -or -not (Test-Path $ExecutablePath)) {
-    throw "Could not find the installed F DORA desktop executable. Pass -ExecutablePath pointing to the installed F DORA.exe."
+    throw "Could not find the installed F DORA desktop executable. Pass -ExecutablePath pointing to the installed fdora-desktop.exe."
 }
 
 $action = New-ScheduledTaskAction -Execute $ExecutablePath -Argument "--run-email-worker"

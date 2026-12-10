@@ -5,6 +5,10 @@ $ErrorActionPreference="Stop"
 function Find-PgRestore {
   $tool=Get-Command pg_restore.exe -ErrorAction SilentlyContinue
   if($tool){return $tool.Source}
+  foreach($bundledDir in @("$env:ProgramFiles\F DORA\pgsql\bin", "$env:LOCALAPPDATA\Programs\F DORA\pgsql\bin")){
+    $bundled=Join-Path $bundledDir "pg_restore.exe"
+    if(Test-Path $bundled){return $bundled}
+  }
   if($env:ProgramFiles){
     $found=Get-ChildItem (Join-Path $env:ProgramFiles "PostgreSQL") -Filter pg_restore.exe -Recurse -ErrorAction SilentlyContinue |
       Sort-Object FullName -Descending | Select-Object -First 1

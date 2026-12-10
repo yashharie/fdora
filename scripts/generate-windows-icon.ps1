@@ -10,9 +10,11 @@ if (-not (Test-Path $iconDirectory)) {
 
 Add-Type -AssemblyName System.Drawing
 
+$appLogoPath = Join-Path $repositoryRoot "src/assets/app-logo.png"
 $bitmap = [System.Drawing.Bitmap]::new(256, 256)
 $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
 $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+$graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
 $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
 
 $background = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(24, 27, 34))
@@ -22,11 +24,22 @@ $font = [System.Drawing.Font]::new("Arial", 142, [System.Drawing.FontStyle]::Bol
 $labelFont = [System.Drawing.Font]::new("Arial", 27, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
 
 try {
-    $graphics.Clear([System.Drawing.Color]::FromArgb(24, 27, 34))
-    $graphics.FillEllipse($gold, 18, 18, 220, 220)
-    $graphics.FillEllipse($background, 28, 28, 200, 200)
-    $graphics.DrawString("F", $font, $gold, 61, 19)
-    $graphics.DrawString("DORA", $labelFont, $white, 65, 188)
+    if (Test-Path $appLogoPath) {
+        $logoImage = [System.Drawing.Image]::FromFile($appLogoPath)
+        try {
+            $graphics.DrawImage($logoImage, 0, 0, 256, 256)
+        }
+        finally {
+            $logoImage.Dispose()
+        }
+    }
+    else {
+        $graphics.Clear([System.Drawing.Color]::FromArgb(24, 27, 34))
+        $graphics.FillEllipse($gold, 18, 18, 220, 220)
+        $graphics.FillEllipse($background, 28, 28, 200, 200)
+        $graphics.DrawString("F", $font, $gold, 61, 19)
+        $graphics.DrawString("DORA", $labelFont, $white, 65, 188)
+    }
 
     $iconHandle = $bitmap.GetHicon()
     $icon = [System.Drawing.Icon]::FromHandle($iconHandle)

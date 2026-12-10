@@ -226,3 +226,166 @@
 .receipt-business-footer{text-align:center;color:#aaa8b0;font-size:10px;padding:12px 8px;margin:8px 0;border-top:1px dashed #55515b}
 
 .diagnostic-good{color:#86d5a2!important}.diagnostic-bad{color:#e58a7e!important}
+
+/* Brand & Auth Logo Images */
+.brand-mark,.auth-brand-icon,.placeholder-icon{overflow:hidden;padding:0}
+.brand-mark img,.auth-brand-icon img,.placeholder-icon img{width:100%;height:100%;object-fit:cover;display:block}
+
+/* Shared Filter Bars */
+.filter-bar{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:14px 0 12px}
+.filter-bar>label{display:grid;gap:5px;color:#aaa8b0;font-size:9px}
+.filter-bar>label:not(.filter-search) input,.filter-bar>label select{height:34px;background:#222228;border:1px solid #3a3942;border-radius:7px;padding:0 10px;color:#eee;font-size:10px;outline:none;color-scheme:dark}
+.filter-bar>label select option{background:#1b1b20;color:#eee}
+.filter-search{display:flex!important;align-items:center;gap:8px;flex:1;min-width:210px;height:34px;padding:0 10px;border:1px solid #3a3942;border-radius:7px;background:#222228}
+.filter-search input{width:100%;min-width:0;border:0;outline:0;background:transparent;color:#eee;font-size:10px}
+
+/* POS Opening Cash Gate & Combined Order + Payment */
+.pos-toolbar-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pos-register-chip{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:20px;background:#1d3028;border:1px solid #38694f;color:#9fe0b9;font-size:10px;font-weight:600}
+.pos-register-chip i{width:7px;height:7px;border-radius:50%;background:#60c895}
+.pos-register-gate{padding:19px;border-color:#76603b;background:#221f19}
+.pos-order-controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.pos-customer-input{height:38px;min-width:240px;flex:0 1 320px;background:#222228;border:1px solid #3a3942;border-radius:8px;padding:0 12px;color:#eee;font-size:11px;outline:none}
+.pos-customer-input:focus{border-color:#d85b50}
+.pos-locked{opacity:.48;pointer-events:none;user-select:none}
+.pos-payment-box{display:grid;gap:10px;padding:12px 0;border-top:1px dashed #3a3942}
+.pos-payment-box>label{display:grid;gap:6px;color:#c8c4ce;font-size:10px}
+.pos-payment-box select,.pos-payment-box input{height:38px;background:#131317;border:1px solid #484652;border-radius:7px;padding:0 10px;color:#f5f2ed;font-size:12px;outline:none}
+.pos-payment-box select option{background:#1b1b20;color:#eee}
+.pos-quick-cash{display:flex;gap:6px;flex-wrap:wrap}
+.pos-quick-cash button{border:1px solid #3f3e4a;background:#25242c;color:#dcd9e0;border-radius:6px;padding:5px 8px;font-size:9px}
+.pos-quick-cash button:hover{border-color:#d85b50;color:#fff}
+.pos-receipt-box{display:grid;gap:14px}
+
+/* Black & White Thermal Bill Receipt */
+.receipt-thermal-wrap{display:grid;justify-items:center;gap:14px;padding:12px 0}
+.receipt-thermal-card{width:100%;max-width:390px;background:#ffffff;color:#111111;border:1px solid #d4d4d4;border-radius:6px;padding:24px 22px;font-family:'Consolas','Courier New',monospace;box-shadow:0 12px 36px #0006}
+.receipt-bw-header{text-align:center;display:grid;justify-items:center;gap:6px}
+.receipt-bw-logo{width:118px;height:118px;object-fit:contain;filter:grayscale(100%) contrast(135%);margin-bottom:2px}
+.receipt-bw-header h1{margin:0;font-size:19px;font-weight:800;letter-spacing:1.6px;color:#000}
+.receipt-tagline-row{display:flex;align-items:center;gap:8px;width:100%;justify-content:center;margin:2px 0}
+.receipt-tagline-line{flex:1;max-width:44px;height:1px;background:#222}
+.receipt-tagline-text{font-size:9px;font-weight:700;letter-spacing:1.1px;color:#111;text-align:center}
+.receipt-contact{margin:0;font-size:10px;color:#222;line-height:1.4}
+.receipt-dash{border:0;border-top:1px dashed #666;margin:12px 0;width:100%}
+.receipt-meta-grid{display:grid;gap:5px;font-size:11px;color:#111}
+.receipt-meta-grid>div{display:grid;grid-template-columns:108px 12px 1fr;align-items:center}
+.receipt-meta-grid b{font-weight:700;text-align:center}
+.receipt-meta-grid strong{text-align:right;font-weight:700}
+.receipt-items-table{width:100%;border-collapse:collapse;font-size:11px;color:#000}
+.receipt-items-table th{text-align:left;font-size:10px;font-weight:800;letter-spacing:.4px;padding:4px 0 7px;border-bottom:1px dashed #666}
+.receipt-items-table th:nth-child(2),.receipt-items-table td:nth-child(2){text-align:center;width:36px}
+.receipt-items-table th:nth-child(3),.receipt-items-table td:nth-child(3),
+.receipt-items-table th:nth-child(4),.receipt-items-table td:nth-child(4){text-align:right;white-space:nowrap}
+.receipt-items-table td{padding:7px 0;border-bottom:1px dashed #ccc;vertical-align:top}
+.receipt-items-table tbody tr:last-child td{border-bottom:0}
+.receipt-totals-block{display:grid;gap:8px}
+.receipt-subtotal-row{display:flex;justify-content:space-between;font-size:11px;color:#111}
+.receipt-grand-total{display:flex;justify-content:space-between;align-items:center;border-top:2px solid #000;border-bottom:2px solid #000;padding:9px 0;font-size:14px;font-weight:800;color:#000}
+.receipt-grand-total strong{font-size:17px}
+.receipt-payment-status{display:grid;gap:5px;font-size:11px;color:#111}
+.receipt-payment-status>div{display:flex;justify-content:space-between}
+.receipt-bw-footer{text-align:center;margin-top:14px;display:grid;gap:4px;color:#000}
+.receipt-thanks-upper{margin:0;font-size:11px;font-weight:700;letter-spacing:.8px}
+.receipt-star-divider{display:flex;align-items:center;justify-content:center;gap:10px;margin:4px 0}
+.receipt-star-divider span{width:46px;height:1px;background:#222}
+.receipt-star-divider i{font-style:normal;font-size:11px}
+.receipt-thanks-bold{margin:0;font-size:12px;font-weight:800;letter-spacing:1.4px}
+.receipt-preorder-phone{margin:2px 0 0;font-size:10px;font-weight:700;color:#111}
+.receipt-thanks-italic{margin:0;font-size:11px;font-style:italic;font-family:Georgia,serif}
+.receipt-audit-note{font-size:9px;color:#444;margin-top:4px}
+.receipt-print-actions{display:flex;gap:10px;flex-wrap:wrap}
+
+@media print{
+  body *{visibility:hidden!important}
+  #printable-bill,#printable-bill *{visibility:visible!important}
+  #printable-bill{position:absolute;left:0;top:0;width:100%;max-width:80mm;margin:0;padding:8px;border:0!important;box-shadow:none!important;background:#fff!important;color:#000!important}
+  .receipt-print-actions{display:none!important}
+}
+
+/* Analytics Graphs & Reports Filters */
+.dashboard-filter-panel{padding:16px 18px;margin-bottom:15px}
+.reports-filter-grid{grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}
+.reports-filter-grid label select{height:38px;box-sizing:border-box;width:100%;background:#222228;border:1px solid #3a3942;border-radius:7px;padding:0 10px;color:#eee;font-size:11px}
+.reports-kpis-five{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:1100px){.reports-kpis-five{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.analytics-graphs-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:15px;margin-top:15px}
+@media(max-width:980px){.analytics-graphs-grid{grid-template-columns:1fr}}
+.analytics-card{padding:18px;display:grid;gap:14px;min-width:0}
+.analytics-card .panel-heading h2{display:flex;align-items:center;gap:7px}
+.analytics-legend{display:flex;gap:12px;font-size:10px;color:#c9c6cf}
+.analytics-legend span{display:flex;align-items:center;gap:5px}
+.analytics-legend i{width:9px;height:9px;border-radius:2px;display:inline-block}
+.dot-sales{background:#e65349}.dot-expenses{background:#e6b85c}
+.analytics-svg-scroll{overflow-x:auto}
+.analytics-svg{width:100%;min-width:420px;height:185px;display:block}
+.cashflow-bars{display:grid;gap:13px}
+.cashflow-row{display:grid;gap:6px}
+.cashflow-label{display:flex;justify-content:space-between;font-size:10px;color:#cfccd4}
+.cashflow-label b{color:#f0d49b}
+.cashflow-track{height:9px;border-radius:6px;background:#2a2a33;overflow:hidden}
+.cashflow-track i{display:block;height:100%;border-radius:6px}
+.bar-blue{background:#70a7e7}.bar-green{background:#58bd8e}.bar-red{background:#e65349}.bar-gold{background:#e6b85c}
+
+/* Product food images */
+.food-image-preview{display:flex;align-items:center;gap:10px}
+.food-image-preview img{width:64px;height:64px;border-radius:8px;object-fit:cover;border:1px solid #3a3942}
+.catalog-product-cell{display:flex!important;align-items:center;gap:10px}
+.catalog-thumb{width:40px;height:40px;border-radius:7px;object-fit:cover;flex-shrink:0;border:1px solid #3a3942}
+.pos-product-img{width:100%;height:96px;border-radius:7px;object-fit:cover;display:block}
+.settings-bill-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(320px,.85fr);gap:20px;align-items:start;margin-top:14px}
+.settings-bill-preview{display:grid;justify-items:center;gap:10px}
+@media(max-width:1020px){.settings-bill-grid{grid-template-columns:1fr}}
+
+
+/* Theme toggle button */
+.theme-toggle{height:32px;border:1px solid #33333c;background:#222228;color:#e9e7eb;border-radius:8px;padding:0 11px;display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;transition:.18s}
+.theme-toggle:hover{border-color:#e34d43;color:#fff}
+
+/* Light mode (clean, professional white & black) */
+[data-theme="light"]{color:#111827;background:#f4f5f7;--bg:#f4f5f7;--panel:#ffffff;--panel2:#f9fafb;--line:#e2e5ea;--muted:#6b7280;color-scheme:light}
+[data-theme="light"] body{background:#f4f5f7;color:#111827}
+[data-theme="light"] .sidebar{background:#ffffff;border-right-color:#e2e5ea}
+[data-theme="light"] .brand strong,[data-theme="light"] .profile,[data-theme="light"] .breadcrumb,[data-theme="light"] .welcome-row h1,[data-theme="light"] .stat-card>strong,[data-theme="light"] .panel-heading h2,[data-theme="light"] .quick-actions button,[data-theme="light"] .staff-table td b,[data-theme="light"] .auth-card h1,[data-theme="light"] .credential-list b,[data-theme="light"] h1,[data-theme="light"] h2,[data-theme="light"] h3,[data-theme="light"] strong{color:#111827}
+[data-theme="light"] .brand span,[data-theme="light"] .workspace-label,[data-theme="light"] .connection small,[data-theme="light"] .profile small,[data-theme="light"] .breadcrumb span,[data-theme="light"] .date-chip,[data-theme="light"] .stat-top,[data-theme="light"] .table-head,[data-theme="light"] .order-row small,[data-theme="light"] .item-summary,[data-theme="light"] .quick-actions small,[data-theme="light"] .system-list span,[data-theme="light"] footer,[data-theme="light"] footer span,[data-theme="light"] .panel-heading p,[data-theme="light"] .welcome-row p{color:#6b7280}
+[data-theme="light"] .nav-item{color:#374151}
+[data-theme="light"] .nav-item:hover{background:#f3f4f6;color:#111827}
+[data-theme="light"] .nav-item.active{background:#fef2f2;color:#dc2626}
+[data-theme="light"] .nav-count{background:#fee2e2;color:#b91c1c}
+[data-theme="light"] .connection,[data-theme="light"] .profile,[data-theme="light"] .topbar,[data-theme="light"] .stat-card,[data-theme="light"] .panel,[data-theme="light"] .table-head,[data-theme="light"] .order-row,[data-theme="light"] .quick-actions button,[data-theme="light"] .system-list>div,[data-theme="light"] .staff-stats article,[data-theme="light"] .staff-table th,[data-theme="light"] .staff-table td,[data-theme="light"] .auth-footer{border-color:#e2e5ea}
+[data-theme="light"] .topbar{background:#ffffff}
+[data-theme="light"] .stat-card,[data-theme="light"] .panel,[data-theme="light"] .staff-stats article{background:#ffffff;box-shadow:0 1px 3px rgba(17,24,39,.05)}
+[data-theme="light"] .top-avatar{background:#e5e7eb;color:#111827}
+[data-theme="light"] .icon-button{color:#374151}
+[data-theme="light"] .theme-toggle{background:#f9fafb;border-color:#d1d5db;color:#111827}
+[data-theme="light"] .theme-toggle:hover{border-color:#dc2626;color:#dc2626;background:#fef2f2}
+[data-theme="light"] .search-box,[data-theme="light"] .filter-button,[data-theme="light"] .period-tag,[data-theme="light"] .staff-quiet-button,[data-theme="light"] .staff-actions button,[data-theme="light"] .staff-copy-button{background:#ffffff;border:1px solid #d1d5db;color:#111827}
+[data-theme="light"] .search-box{background:#ffffff !important;border-color:#d1d5db !important;color:#6b7280 !important}
+[data-theme="light"] .search-box input{background:transparent !important;border:0 !important;color:#111827 !important}
+[data-theme="light"] .search-box input::placeholder{color:#9ca3af}
+[data-theme="light"] .order-row,[data-theme="light"] .staff-table td{color:#111827}
+[data-theme="light"] .progress-track{background:#e5e7eb}
+[data-theme="light"] .donut:before{background:#ffffff}
+[data-theme="light"] .auth-screen{background:#f4f5f7}
+[data-theme="light"] .auth-card{background:#ffffff;border-color:#e2e5ea;box-shadow:0 16px 48px rgba(17,24,39,.08)}
+[data-theme="light"] .auth-description,[data-theme="light"] .auth-field,[data-theme="light"] .auth-footer,[data-theme="light"] .staff-form label{color:#374151}
+[data-theme="light"] .auth-field input,[data-theme="light"] .staff-form input,[data-theme="light"] .staff-form select,[data-theme="light"] .credential-list>div,[data-theme="light"] input,[data-theme="light"] select,[data-theme="light"] textarea{background:#ffffff !important;border:1px solid #d1d5db !important;color:#111827 !important}
+[data-theme="light"] input:focus,[data-theme="light"] select:focus,[data-theme="light"] textarea:focus{border-color:#dc2626 !important;outline:none}
+[data-theme="light"] .preview-notice{background:#fffbeb;border-color:#fcd34d;color:#92400e}
+[data-theme="light"] .preview-notice span{color:#78350f}
+[data-theme="light"] .role-pill{background:#f3f4f6;color:#374151}
+
+/* Professional search bar styling */
+.search-box{height:38px;padding:0 12px;gap:10px;border-radius:10px;transition:border-color .15s,box-shadow .15s}
+.search-box:focus-within{border-color:#e34d43 !important;box-shadow:0 0 0 3px rgba(227,77,67,.14)}
+.search-box input{border:0 !important;outline:0 !important;box-shadow:none !important;font-size:12px;background:transparent !important}
+[data-theme="light"] .search-box{background:#ffffff !important;border:1px solid #d1d5db !important;box-shadow:0 1px 2px rgba(17,24,39,.04)}
+[data-theme="light"] .search-box:focus-within{border-color:#dc2626 !important;box-shadow:0 0 0 3px rgba(220,38,38,.12)}
+
+/* Bill history & filter search bars */
+.filter-search{height:38px;padding:0 12px;gap:10px;border-radius:10px;transition:border-color .15s,box-shadow .15s}
+.filter-search:focus-within{border-color:#e34d43 !important;box-shadow:0 0 0 3px rgba(227,77,67,.14)}
+.filter-search input{border:0 !important;outline:0 !important;box-shadow:none !important;font-size:12px;background:transparent !important}
+[data-theme="light"] .filter-search{background:#ffffff !important;border:1px solid #d1d5db !important;color:#6b7280 !important;box-shadow:0 1px 2px rgba(17,24,39,.04)}
+[data-theme="light"] .filter-search:focus-within{border-color:#dc2626 !important;box-shadow:0 0 0 3px rgba(220,38,38,.12)}
+[data-theme="light"] .filter-search input{color:#111827 !important}

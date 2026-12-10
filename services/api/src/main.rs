@@ -4,7 +4,10 @@ use argon2::{
 };
 use axum::{
     extract::{Path, Query, State},
-    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    http::{
+        header::{AUTHORIZATION, CONTENT_TYPE},
+        HeaderMap, Method, StatusCode,
+    },
     routing::{get, patch, post},
     Json, Router,
 };
@@ -12,8 +15,8 @@ use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqlitePoolOptions, FromRow, SqlitePool};
-use std::{env, io::Read, net::SocketAddr, time::Duration};
-use tower_http::trace::TraceLayer;
+use std::{env, io::Read, net::SocketAddr};
+use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use uuid::Uuid;
 
@@ -22,7 +25,6 @@ mod email;
 #[derive(Clone)]
 struct AppState {
     db: SqlitePool,
-    db_path: String,
 }
 
 #[derive(Serialize, FromRow)]
@@ -90,6 +92,7 @@ struct ProductResponse {
     description: Option<String>,
     current_price: String,
     is_available: bool,
+    image_data: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -167,11 +170,15 @@ struct PaymentResponse {
     bill_number: i64,
     order_id: String,
     order_number: i64,
+    order_type: String,
+    customer_name: Option<String>,
+    paid_at: String,
+    cashier_name: String,
     subtotal: String,
     total_amount: String,
     amount_received: String,
     change_given: String,
-    payment_method: &'static str,
+    payment_method: String,
     restaurant_name: String,
     restaurant_address: String,
     restaurant_phone: String,
@@ -188,6 +195,7 @@ struct BillHistoryResponse {
     order_number: i64,
     order_type: String,
     table_number: Option<String>,
+    customer_name: Option<String>,
     total_amount: String,
     payment_method: String,
     paid_at: String,
@@ -201,6 +209,7 @@ struct BillReceiptResponse {
     order_number: i64,
     order_type: String,
     table_number: Option<String>,
+    customer_name: Option<String>,
     subtotal: String,
     total_amount: String,
     amount_received: String,
@@ -373,6 +382,7 @@ struct RecoveryRequest {
 #[derive(Deserialize)]
 struct InitializeRequest {
     recovery_email: String,
+    send_time: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -402,6 +412,7 @@ struct CreateProductRequest {
     description: Option<String>,
     current_price: String,
     is_available: Option<bool>,
+    image_data: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +422,7 @@ struct UpdateProductRequest {
     description: Option<String>,
     current_price: Option<String>,
     is_available: Option<bool>,
+    image_data: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -449,13 +461,25 @@ struct AddOrderItemsRequest {
 }
 
 #[derive(Deserialize)]
+struct PosCheckoutRequest {
+    order_type: String,
+    customer_name: Option<String>,
+    customer_phone: Option<String>,
+    notes: Option<String>,
+    payment_method: Option<String>,
+    amount_received: Option<String>,
+    items: Vec<CreateOrderItemRequest>,
+}
+
+#[derive(Deserialize)]
 struct CreateExpenseCategoryRequest {
     name: String,
 }
 
 #[derive(Deserialize)]
 struct CreateExpenseRequest {
-    category: String,
+    category: Option<String>,
+    category_id: Option<String>,
     description: String,
     amount: String,
     method: String,
@@ -481,6 +505,9 @@ struct CloseCashSessionRequest {
 struct ReportRange {
     from: Option<String>,
     to: Option<String>,
+    order_type: Option<String>,
+    payment_method: Option<String>,
+    expense_category: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -502,11 +529,11 @@ struct UpdateEmailDeliverySettings {
     enabled: bool,
     recipient_email: String,
     send_time: String,
-    smtp_host: String,
-    smtp_port: i32,
-    smtp_username: String,
-    sender_email: String,
-    smtp_security: String,
+    smtp_host: Option<String>,
+    smtp_port: Option<i32>,
+    smtp_username: Option<String>,
+    sender_email: Option<String>,
+    smtp_security: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -593,16 +620,19 @@ fn valid_report_date(s: &str) -> bool {
         && s[8..10].parse::<u8>().map(|d| (1..=31).contains(&d)).unwrap_or(false)
 }
 
-/// UTC+5:30 date string for the current moment (Colombo business date).
-fn colombo_today() -> String {
+/// UTC+5:30 date and timestamp helpers (Asia/Colombo).
+fn colombo_parts() -> (i64, u32, u32, u32, u32, u32) {
     let now_utc = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
     let colombo_secs = now_utc + 5 * 3600 + 30 * 60;
     let days = colombo_secs / 86400;
-    // Julian day -> Gregorian (Fliegel & Van Flandern algorithm)
-    let jd = days + 2440588; // Unix epoch is JD 2440588
+    let sod = (colombo_secs % 86400) as u32;
+    let hh = sod / 3600;
+    let mm = (sod % 3600) / 60;
+    let ss = sod % 60;
+    let jd = days + 2440588;
     let p = jd + 68569;
     let q = 4 * p / 146097;
     let r = p - (146097 * q + 3) / 4;
@@ -612,7 +642,17 @@ fn colombo_today() -> String {
     let day = t - 2447 * month / 80;
     let month2 = month + 2 - 12 * (month / 11);
     let year = 100 * (q - 49) + s + month / 11;
-    format!("{year:04}-{month2:02}-{day:02}")
+    (year, month2 as u32, day as u32, hh, mm, ss)
+}
+
+fn colombo_today() -> String {
+    let (year, month, day, _, _, _) = colombo_parts();
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn colombo_now_timestamp() -> String {
+    let (year, month, day, hh, mm, ss) = colombo_parts();
+    format!("{year:04}-{month:02}-{day:02} {hh:02}:{mm:02}:{ss:02}")
 }
 
 // ---------------------------------------------------------------------------
@@ -686,6 +726,11 @@ async fn initialize(State(state): State<AppState>, Json(request): Json<Initializ
     if email.len() > 254 || !email.contains('@') || email.chars().any(char::is_whitespace) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let send_time = request.send_time.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("20:00");
+    let valid_time = send_time.len() == 5 && send_time.as_bytes()[2] == b':'
+        && send_time[..2].parse::<u8>().map(|h| h < 24).unwrap_or(false)
+        && send_time[3..5].parse::<u8>().map(|m| m < 60).unwrap_or(false);
+    if !valid_time { return Err(StatusCode::BAD_REQUEST); }
     let owner_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE role='owner')")
         .fetch_one(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if owner_exists { return Err(StatusCode::CONFLICT); }
@@ -700,6 +745,9 @@ async fn initialize(State(state): State<AppState>, Json(request): Json<Initializ
          VALUES(?1,'Restaurant Owner',?2,?3,'owner',?4,?5,1)",
     ).bind(&id).bind(&username).bind(&password_hash).bind(&email).bind(&recovery_key_hash)
      .execute(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query(
+        "UPDATE email_delivery_settings SET recipient_email=?1,send_time=?2,enabled=1,updated_by=?3,updated_at=datetime('now') WHERE singleton_id=1",
+    ).bind(&email).bind(send_time).bind(&id).execute(&state.db).await.ok();
     Ok((StatusCode::CREATED, Json(InitialCredentials {
         message: "Save these credentials securely. The temporary password and recovery key are shown only once.",
         username, temporary_password, recovery_key, recovery_email: email,
@@ -786,7 +834,7 @@ async fn admin_overview(State(state): State<AppState>, headers: HeaderMap)
     -> Result<Json<AdminOverviewResponse>, StatusCode> {
     require_owner(&state, &headers).await?;
     let row = sqlx::query_as::<_, AdminOverviewResponse>(
-        "SELECT COUNT(*)::INTEGER AS total_users, \
+        "SELECT COUNT(*) AS total_users, \
          SUM(CASE WHEN is_active=1 THEN 1 ELSE 0 END) AS active_users, \
          SUM(CASE WHEN is_active=0 THEN 1 ELSE 0 END) AS disabled_users, \
          SUM(CASE WHEN role='owner' THEN 1 ELSE 0 END) AS owner_count, \
@@ -924,11 +972,16 @@ async fn list_products(State(state): State<AppState>, headers: HeaderMap)
     authenticated_user(&state, &headers).await?;
     let rows = sqlx::query_as::<_, ProductResponse>(
         "SELECT p.id,p.category_id,c.name AS category_name,p.name, \
-         p.description,ROUND(p.current_price,2)||'' AS current_price,p.is_available \
+         p.description,ROUND(p.current_price,2)||'' AS current_price,p.is_available,p.image_data \
          FROM products p LEFT JOIN product_categories c ON c.id=p.category_id \
          WHERE p.is_active=1 ORDER BY c.sort_order NULLS LAST,c.name,p.name",
     ).fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(rows))
+}
+
+fn valid_image_data(img: &str) -> bool {
+    let trimmed = img.trim();
+    trimmed.is_empty() || (trimmed.starts_with("data:image/") && trimmed.len() <= 2_000_000)
 }
 
 async fn create_product(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<CreateProductRequest>)
@@ -936,6 +989,7 @@ async fn create_product(State(state): State<AppState>, headers: HeaderMap, Json(
     let owner = require_owner(&state, &headers).await?;
     let name = request.name.trim();
     if name.is_empty() || name.len() > 140 || !valid_price(&request.current_price) { return Err(StatusCode::BAD_REQUEST); }
+    if request.image_data.as_deref().is_some_and(|img| !valid_image_data(img)) { return Err(StatusCode::BAD_REQUEST); }
     if let Some(ref cat_id) = request.category_id {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM product_categories WHERE id=?1 AND is_active=1)")
             .bind(cat_id).fetch_one(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -944,33 +998,35 @@ async fn create_product(State(state): State<AppState>, headers: HeaderMap, Json(
     let id = new_id();
     let price: f64 = request.current_price.trim().parse().unwrap_or(0.0);
     let is_available = request.is_available.unwrap_or(true);
-    sqlx::query("INSERT INTO products(id,category_id,name,description,current_price,is_available) VALUES(?1,?2,?3,?4,?5,?6)")
+    let image_data = request.image_data.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    sqlx::query("INSERT INTO products(id,category_id,name,description,current_price,is_available,image_data) VALUES(?1,?2,?3,?4,?5,?6,?7)")
         .bind(&id).bind(&request.category_id).bind(name)
-        .bind(request.description.as_deref().map(str::trim)).bind(price).bind(is_available)
+        .bind(request.description.as_deref().map(str::trim)).bind(price).bind(is_available).bind(&image_data)
         .execute(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let category_name: Option<String> = if let Some(ref cat_id) = request.category_id {
         sqlx::query_scalar("SELECT name FROM product_categories WHERE id=?1").bind(cat_id).fetch_optional(&state.db).await.ok().flatten()
     } else { None };
     sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES(?1,'product.created','product',?2,?3)")
         .bind(&owner.id).bind(&id).bind(serde_json::json!({"name":name,"price":fmt2(price)}).to_string()).execute(&state.db).await.ok();
-    Ok((StatusCode::CREATED, Json(ProductResponse { id, category_id: request.category_id, category_name, name: name.to_string(), description: request.description.map(|d| d.trim().to_string()), current_price: fmt2(price), is_available })))
+    Ok((StatusCode::CREATED, Json(ProductResponse { id, category_id: request.category_id, category_name, name: name.to_string(), description: request.description.map(|d| d.trim().to_string()), current_price: fmt2(price), is_available, image_data })))
 }
 
 async fn update_product(State(state): State<AppState>, headers: HeaderMap, Path(product_id): Path<String>, Json(request): Json<UpdateProductRequest>)
     -> Result<Json<MutationMessage>, StatusCode> {
     let owner = require_owner(&state, &headers).await?;
-    if request.name.is_none() && request.category_id.is_none() && request.description.is_none() && request.current_price.is_none() && request.is_available.is_none() {
+    if request.name.is_none() && request.category_id.is_none() && request.description.is_none() && request.current_price.is_none() && request.is_available.is_none() && request.image_data.is_none() {
         return Err(StatusCode::BAD_REQUEST);
     }
     if request.name.as_deref().is_some_and(|n| n.trim().is_empty() || n.trim().len() > 140) { return Err(StatusCode::BAD_REQUEST); }
     if request.current_price.as_deref().is_some_and(|p| !valid_price(p)) { return Err(StatusCode::BAD_REQUEST); }
+    if request.image_data.as_deref().is_some_and(|img| !valid_image_data(img)) { return Err(StatusCode::BAD_REQUEST); }
     let price: Option<f64> = request.current_price.as_deref().and_then(|p| p.trim().parse().ok());
     let result = sqlx::query(
         "UPDATE products SET category_id=COALESCE(?1,category_id),name=COALESCE(?2,name), \
          description=COALESCE(?3,description),current_price=COALESCE(?4,current_price), \
-         is_available=COALESCE(?5,is_available),updated_at=datetime('now') WHERE id=?6 AND is_active=1",
+         is_available=COALESCE(?5,is_available),image_data=COALESCE(?6,image_data),updated_at=datetime('now') WHERE id=?7 AND is_active=1",
     ).bind(&request.category_id).bind(request.name.as_deref().map(str::trim)).bind(request.description.as_deref().map(str::trim))
-     .bind(price).bind(request.is_available).bind(&product_id)
+     .bind(price).bind(request.is_available).bind(request.image_data.as_deref().map(str::trim)).bind(&product_id)
      .execute(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if result.rows_affected() == 0 { return Err(StatusCode::NOT_FOUND); }
     sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES(?1,'product.updated','product',?2,?3)")
@@ -1069,10 +1125,12 @@ async fn create_order(State(state): State<AppState>, headers: HeaderMap, Json(re
     if user.must_change_password { return Err(StatusCode::FORBIDDEN); }
     if !matches!(user.role.as_str(), "owner"|"cashier"|"waiter") { return Err(StatusCode::FORBIDDEN); }
     if !matches!(request.order_type.as_str(), "dine_in"|"takeaway") || request.items.is_empty() || request.items.len() > 100 { return Err(StatusCode::BAD_REQUEST); }
-    if request.order_type == "dine_in" && request.table_id.is_none() { return Err(StatusCode::BAD_REQUEST); }
     if request.order_type == "takeaway" && request.table_id.is_some() { return Err(StatusCode::BAD_REQUEST); }
 
     let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let open_session: Option<String> = sqlx::query_scalar("SELECT id FROM cash_sessions WHERE closed_at IS NULL")
+        .fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if open_session.is_none() { return Err(StatusCode::CONFLICT); }
 
     let table_number: Option<String> = if let Some(ref tid) = request.table_id {
         let table: Option<(String, bool)> = sqlx::query_as("SELECT table_number,is_active FROM dining_tables WHERE id=?1")
@@ -1203,6 +1261,101 @@ async fn preview_order_bill(State(state): State<AppState>, headers: HeaderMap, P
     Ok(Json(BillPreviewResponse { order_id, order_number, order_type, table_number, status, subtotal: fmt2(subtotal), items }))
 }
 
+async fn pos_checkout(State(state): State<AppState>, headers: HeaderMap, Json(request): Json<PosCheckoutRequest>)
+    -> Result<(StatusCode, Json<PaymentResponse>), StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") { return Err(StatusCode::FORBIDDEN); }
+    if !matches!(request.order_type.as_str(), "dine_in"|"takeaway") || request.items.is_empty() || request.items.len() > 100 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let method = request.payment_method.as_deref().unwrap_or("cash").trim().to_lowercase();
+    if !matches!(method.as_str(), "cash"|"card"|"bank_transfer"|"other") { return Err(StatusCode::BAD_REQUEST); }
+
+    let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let cash_session_id: Option<String> = sqlx::query_scalar("SELECT id FROM cash_sessions WHERE closed_at IS NULL")
+        .fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let cash_session_id = cash_session_id.ok_or(StatusCode::CONFLICT)?;
+
+    sqlx::query("INSERT INTO order_number_seq DEFAULT VALUES").execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let order_number: i64 = sqlx::query_scalar("SELECT last_insert_rowid()").fetch_one(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let customer_name = request.customer_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let order_id = new_id();
+    sqlx::query("INSERT INTO orders(id,order_number,type,table_id,customer_name,customer_phone,status,notes,opened_by,closed_at) VALUES(?1,?2,?3,NULL,?4,?5,'completed',?6,?7,datetime('now'))")
+        .bind(&order_id).bind(order_number).bind(&request.order_type)
+        .bind(&customer_name)
+        .bind(request.customer_phone.as_deref().map(str::trim))
+        .bind(request.notes.as_deref().map(str::trim)).bind(&user.id)
+        .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut subtotal = 0.0_f64;
+    let mut receipt_items: Vec<BillLineResponse> = Vec::with_capacity(request.items.len());
+    for item in &request.items {
+        if !item.quantity.is_finite() || item.quantity <= 0.0 || item.quantity > 9999.0 { return Err(StatusCode::BAD_REQUEST); }
+        let product: Option<(String, f64, bool)> = sqlx::query_as("SELECT name,current_price,is_available FROM products WHERE id=?1 AND is_active=1")
+            .bind(&item.product_id).fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let Some((pname, price, avail)) = product else { return Err(StatusCode::BAD_REQUEST); };
+        if !avail { return Err(StatusCode::CONFLICT); }
+        let line_total = price * item.quantity;
+        subtotal += line_total;
+        if !subtotal.is_finite() || subtotal > 99_999_999_999.0 { return Err(StatusCode::BAD_REQUEST); }
+        let item_id = new_id();
+        sqlx::query("INSERT INTO order_items(id,order_id,product_id,product_name_snapshot,unit_price_snapshot,quantity,special_instructions,added_by) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")
+            .bind(&item_id).bind(&order_id).bind(&item.product_id).bind(&pname).bind(price).bind(item.quantity)
+            .bind(item.special_instructions.as_deref().map(str::trim)).bind(&user.id)
+            .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let qty_str = if (item.quantity - item.quantity.round()).abs() < 1e-6 {
+            format!("{}", item.quantity.round() as i64)
+        } else {
+            format!("{}", item.quantity)
+        };
+        receipt_items.push(BillLineResponse {
+            product_name: pname,
+            quantity: qty_str,
+            unit_price: fmt2(price),
+            line_total: fmt2(line_total),
+        });
+    }
+
+    let (received_f, change) = if method == "cash" {
+        let received = request.amount_received.as_deref().map(str::trim).unwrap_or("");
+        if !valid_cash_amount(received) { return Err(StatusCode::BAD_REQUEST); }
+        let r: f64 = received.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+        if r + 1e-6 < subtotal { return Err(StatusCode::PAYMENT_REQUIRED); }
+        (r, (r - subtotal).max(0.0))
+    } else {
+        (subtotal, 0.0)
+    };
+
+    sqlx::query("INSERT INTO bill_number_seq DEFAULT VALUES").execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let bill_number: i64 = sqlx::query_scalar("SELECT last_insert_rowid()").fetch_one(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let bill_id = new_id();
+    sqlx::query("INSERT INTO bills(id,bill_number,order_id,subtotal,discount_amount,total_amount,created_by) VALUES(?1,?2,?3,?4,0,?4,?5)")
+        .bind(&bill_id).bind(bill_number).bind(&order_id).bind(subtotal).bind(&user.id)
+        .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let payment_id = new_id();
+    sqlx::query("INSERT INTO payments(id,bill_id,method,amount,amount_received,change_given,recorded_by,cash_session_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")
+        .bind(&payment_id).bind(&bill_id).bind(&method).bind(subtotal).bind(received_f).bind(change).bind(&user.id).bind(&cash_session_id)
+        .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let paid_at: String = sqlx::query_scalar("SELECT paid_at FROM payments WHERE id=?1")
+        .bind(&payment_id).fetch_one(&mut *tx).await.unwrap_or_else(|_| colombo_now_timestamp());
+    let profile = sqlx::query_as::<_, (String, String, String, String, String)>(
+        "SELECT restaurant_name,address,phone,email,receipt_footer FROM restaurant_settings WHERE singleton_id=1",
+    ).fetch_one(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES(?1,'pos.checkout','bill',?2,?3)")
+        .bind(&user.id).bind(&bill_id).bind(serde_json::json!({"bill_number":bill_number,"order_number":order_number,"total":fmt2(subtotal),"method":method}).to_string())
+        .execute(&mut *tx).await.ok();
+    tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::CREATED, Json(PaymentResponse {
+        bill_id, bill_number, order_id, order_number,
+        order_type: request.order_type, customer_name, paid_at, cashier_name: user.display_name,
+        subtotal: fmt2(subtotal), total_amount: fmt2(subtotal),
+        amount_received: fmt2(received_f), change_given: fmt2(change), payment_method: method,
+        restaurant_name: profile.0, restaurant_address: profile.1, restaurant_phone: profile.2, restaurant_email: profile.3, receipt_footer: profile.4,
+        items: receipt_items, message: "Order completed and payment recorded.",
+    })))
+}
+
 async fn pay_order_cash(State(state): State<AppState>, headers: HeaderMap, Path(order_id): Path<String>, Json(request): Json<CashPaymentRequest>)
     -> Result<(StatusCode, Json<PaymentResponse>), StatusCode> {
     let user = authenticated_user(&state, &headers).await?;
@@ -1210,13 +1363,10 @@ async fn pay_order_cash(State(state): State<AppState>, headers: HeaderMap, Path(
     let received = request.amount_received.trim();
     if !valid_cash_amount(received) { return Err(StatusCode::BAD_REQUEST); }
     let mut tx = state.db.begin().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let order: Option<(i64, String, Option<String>, String)> = sqlx::query_as("SELECT order_number,type,table_id,status FROM orders WHERE id=?1")
+    let order: Option<(i64, String, Option<String>, String)> = sqlx::query_as("SELECT order_number,type,customer_name,status FROM orders WHERE id=?1")
         .bind(&order_id).fetch_optional(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let Some((order_number, order_type, _table_id, status)) = order else { return Err(StatusCode::NOT_FOUND); };
+    let Some((order_number, order_type, customer_name, status)) = order else { return Err(StatusCode::NOT_FOUND); };
     if !matches!(status.as_str(), "open"|"submitted"|"preparing"|"ready"|"served") { return Err(StatusCode::CONFLICT); }
-    let table_number: Option<String> = sqlx::query_scalar(
-        "SELECT t.table_number FROM orders o JOIN dining_tables t ON t.id=o.table_id WHERE o.id=?1",
-    ).bind(&order_id).fetch_optional(&mut *tx).await.ok().flatten();
     let (subtotal, item_count): (f64, i64) = sqlx::query_as(
         "SELECT COALESCE(SUM(CASE WHEN is_voided=0 THEN quantity*unit_price_snapshot ELSE 0 END),0), \
          SUM(CASE WHEN is_voided=0 THEN 1 ELSE 0 END) FROM order_items WHERE order_id=?1",
@@ -1244,6 +1394,8 @@ async fn pay_order_cash(State(state): State<AppState>, headers: HeaderMap, Path(
     sqlx::query("INSERT INTO payments(id,bill_id,method,amount,amount_received,change_given,recorded_by,cash_session_id) VALUES(?1,?2,'cash',?3,?4,?5,?6,?7)")
         .bind(&payment_id).bind(&bill_id).bind(subtotal).bind(received_f).bind(change).bind(&user.id).bind(&cash_session_id)
         .execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let paid_at: String = sqlx::query_scalar("SELECT paid_at FROM payments WHERE id=?1")
+        .bind(&payment_id).fetch_one(&mut *tx).await.unwrap_or_else(|_| colombo_now_timestamp());
     sqlx::query("UPDATE orders SET status='completed',closed_at=datetime('now') WHERE id=?1")
         .bind(&order_id).execute(&mut *tx).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let profile = sqlx::query_as::<_, (String, String, String, String, String)>(
@@ -1254,8 +1406,9 @@ async fn pay_order_cash(State(state): State<AppState>, headers: HeaderMap, Path(
         .execute(&mut *tx).await.ok();
     tx.commit().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok((StatusCode::CREATED, Json(PaymentResponse {
-        bill_id, bill_number, order_id, order_number, subtotal: fmt2(subtotal), total_amount: fmt2(subtotal),
-        amount_received: fmt2(received_f), change_given: fmt2(change), payment_method: "cash",
+        bill_id, bill_number, order_id, order_number, order_type, customer_name, paid_at, cashier_name: user.display_name,
+        subtotal: fmt2(subtotal), total_amount: fmt2(subtotal),
+        amount_received: fmt2(received_f), change_given: fmt2(change), payment_method: "cash".to_string(),
         restaurant_name: profile.0, restaurant_address: profile.1, restaurant_phone: profile.2, restaurant_email: profile.3, receipt_footer: profile.4,
         items: receipt_items, message: "Payment recorded and order closed.",
     })))
@@ -1266,12 +1419,12 @@ async fn list_bill_history(State(state): State<AppState>, headers: HeaderMap)
     let user = authenticated_user(&state, &headers).await?;
     if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") { return Err(StatusCode::FORBIDDEN); }
     let rows = sqlx::query_as::<_, BillHistoryResponse>(
-        "SELECT b.id,b.bill_number,o.order_number,o.type AS order_type,t.table_number, \
+        "SELECT b.id,b.bill_number,o.order_number,o.type AS order_type,t.table_number,o.customer_name, \
          ROUND(b.total_amount,2)||'' AS total_amount,p.method AS payment_method, \
          p.paid_at,u.display_name AS cashier_name \
          FROM bills b JOIN orders o ON o.id=b.order_id LEFT JOIN dining_tables t ON t.id=o.table_id \
          JOIN payments p ON p.bill_id=b.id JOIN users u ON u.id=b.created_by \
-         WHERE b.status='issued' AND p.status='paid' ORDER BY p.paid_at DESC LIMIT 200",
+         WHERE b.status='issued' AND p.status='paid' ORDER BY p.paid_at DESC LIMIT 500",
     ).fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(rows))
 }
@@ -1280,8 +1433,8 @@ async fn get_bill_receipt(State(state): State<AppState>, headers: HeaderMap, Pat
     -> Result<Json<BillReceiptResponse>, StatusCode> {
     let user = authenticated_user(&state, &headers).await?;
     if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") { return Err(StatusCode::FORBIDDEN); }
-    let row: Option<(String,i64,i64,String,Option<String>,f64,f64,Option<f64>,Option<f64>,String,String,String)> = sqlx::query_as(
-        "SELECT b.id,b.bill_number,o.order_number,o.type,t.table_number,b.subtotal,b.total_amount,p.amount_received,p.change_given,p.method,p.paid_at,u.display_name \
+    let row: Option<(String,i64,i64,String,Option<String>,Option<String>,f64,f64,Option<f64>,Option<f64>,String,String,String)> = sqlx::query_as(
+        "SELECT b.id,b.bill_number,o.order_number,o.type,t.table_number,o.customer_name,b.subtotal,b.total_amount,p.amount_received,p.change_given,p.method,p.paid_at,u.display_name \
          FROM bills b JOIN orders o ON o.id=b.order_id LEFT JOIN dining_tables t ON t.id=o.table_id \
          JOIN payments p ON p.bill_id=b.id JOIN users u ON u.id=b.created_by WHERE b.id=?1 AND p.status='paid'",
     ).bind(&bill_id).fetch_optional(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1294,7 +1447,7 @@ async fn get_bill_receipt(State(state): State<AppState>, headers: HeaderMap, Pat
     let profile: (String,String,String,String,String) = sqlx::query_as(
         "SELECT restaurant_name,address,phone,email,receipt_footer FROM restaurant_settings WHERE singleton_id=1",
     ).fetch_one(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(BillReceiptResponse { id: r.0, bill_number: r.1, order_number: r.2, order_type: r.3, table_number: r.4, subtotal: fmt2(r.5), total_amount: fmt2(r.6), amount_received: fmt2(r.7.unwrap_or(0.0)), change_given: fmt2(r.8.unwrap_or(0.0)), payment_method: r.9, paid_at: r.10, cashier_name: r.11, restaurant_name: profile.0, restaurant_address: profile.1, restaurant_phone: profile.2, restaurant_email: profile.3, receipt_footer: profile.4, items }))
+    Ok(Json(BillReceiptResponse { id: r.0, bill_number: r.1, order_number: r.2, order_type: r.3, table_number: r.4, customer_name: r.5, subtotal: fmt2(r.6), total_amount: fmt2(r.7), amount_received: fmt2(r.8.unwrap_or(0.0)), change_given: fmt2(r.9.unwrap_or(0.0)), payment_method: r.10, paid_at: r.11, cashier_name: r.12, restaurant_name: profile.0, restaurant_address: profile.1, restaurant_phone: profile.2, restaurant_email: profile.3, receipt_footer: profile.4, items }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1343,7 +1496,19 @@ async fn create_expense(State(state): State<AppState>, headers: HeaderMap, Json(
     -> Result<(StatusCode, Json<ExpenseResponse>), StatusCode> {
     let user = authenticated_user(&state, &headers).await?;
     if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") { return Err(StatusCode::FORBIDDEN); }
-    let category = request.category.trim();
+    let resolved_category = if let Some(ref cat) = request.category {
+        cat.trim().to_string()
+    } else if let Some(ref cat_id) = request.category_id {
+        sqlx::query_scalar::<_, String>("SELECT name FROM expense_categories WHERE id=?1")
+            .bind(cat_id.trim())
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let category = resolved_category.as_str();
     let description = request.description.trim();
     let method = request.method.trim().to_lowercase();
     if category.is_empty() || category.len() > 80 || description.is_empty() || description.len() > 500 { return Err(StatusCode::BAD_REQUEST); }
@@ -1466,6 +1631,25 @@ async fn close_cash_session(State(state): State<AppState>, headers: HeaderMap, P
         .execute(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,entity_id,details) VALUES(?1,'cash_session.closed','cash_session',?2,?3)")
         .bind(&user.id).bind(&session_id).bind(serde_json::json!({"business_date":business_date,"variance":fmt2(variance)}).to_string()).execute(&state.db).await.ok();
+    if let Ok(Some((enabled, recipient_email, send_time))) = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT enabled, recipient_email, send_time FROM email_delivery_settings WHERE singleton_id=1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    {
+        if enabled != 0 && send_time == "on_close" && !recipient_email.trim().is_empty() {
+            let job_id = Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT OR IGNORE INTO email_delivery_jobs(id,job_type,business_date,recipient_email,next_attempt_at) VALUES(?1,'daily_report',?2,?3,datetime('now'))",
+            )
+            .bind(&job_id)
+            .bind(&business_date)
+            .bind(&recipient_email)
+            .execute(&state.db)
+            .await
+            .ok();
+        }
+    }
     Ok(Json(CashSessionResponse {
         id: session_id, business_date, opening_cash: fmt2(opening_cash), cash_sales: fmt2(cash_sales), cash_expenses: fmt2(cash_expenses),
         expected_closing_cash: fmt2(expected), opened_by: "".to_string(), opened_at: "".to_string(),
@@ -1473,79 +1657,189 @@ async fn close_cash_session(State(state): State<AppState>, headers: HeaderMap, P
     }))
 }
 
+async fn list_cash_sessions(State(state): State<AppState>, headers: HeaderMap)
+    -> Result<Json<Vec<CashSessionResponse>>, StatusCode> {
+    let user = authenticated_user(&state, &headers).await?;
+    if user.must_change_password || !matches!(user.role.as_str(), "owner"|"cashier") { return Err(StatusCode::FORBIDDEN); }
+    let rows: Vec<(String,String,f64,String,String,Option<String>,Option<f64>,Option<f64>,Option<f64>,Option<String>,f64,f64)> = sqlx::query_as(
+        "SELECT cs.id,cs.business_date,cs.opening_cash,u.display_name,cs.opened_at, \
+         cu.display_name,cs.actual_closing_cash,cs.expected_closing_cash,cs.variance,cs.closed_at, \
+         COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.cash_session_id=cs.id AND p.method='cash' AND p.status='paid'),0.0), \
+         COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'),0.0) \
+         FROM cash_sessions cs JOIN users u ON u.id=cs.opened_by LEFT JOIN users cu ON cu.id=cs.closed_by \
+         ORDER BY cs.business_date DESC LIMIT 120",
+    ).fetch_all(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(rows.into_iter().map(|r| {
+        let expected = r.7.unwrap_or(r.2 + r.10 - r.11);
+        CashSessionResponse {
+            id: r.0, business_date: r.1, opening_cash: fmt2(r.2),
+            cash_sales: fmt2(r.10), cash_expenses: fmt2(r.11),
+            expected_closing_cash: fmt2(expected), opened_by: r.3, opened_at: r.4,
+            closed_by: r.5, actual_closing_cash: r.6.map(fmt2), variance: r.8.map(fmt2), closed_at: r.9,
+        }
+    }).collect()))
+}
+
 // ---------------------------------------------------------------------------
 // Reports
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn report_payload(db: &SqlitePool, from: &str, to: &str) -> Result<serde_json::Value, StatusCode> {
-    // All timestamps stored in UTC; Colombo = UTC+5:30, so offset paid_at by +5h30m to get business date
-    let colombo_offset = "+5 hours', '+30 minutes";
+    report_payload_filtered(db, from, to, None, None, None).await
+}
+
+pub(crate) async fn report_payload_filtered(
+    db: &SqlitePool,
+    from: &str,
+    to: &str,
+    order_type: Option<&str>,
+    payment_method: Option<&str>,
+    expense_category: Option<&str>,
+) -> Result<serde_json::Value, StatusCode> {
+    let restaurant_name: String = sqlx::query_scalar("SELECT restaurant_name FROM restaurant_settings WHERE singleton_id=1")
+        .fetch_one(db).await.unwrap_or_else(|_| "Foodora Restaurant".to_string());
+    let generated_at = colombo_now_timestamp();
 
     let (sales, bill_count, avg_bill): (f64, i64, f64) = sqlx::query_as(
-        "SELECT COALESCE(SUM(b.total_amount),0), COUNT(DISTINCT b.id), COALESCE(AVG(b.total_amount),0) \
-         FROM bills b JOIN payments p ON p.bill_id=b.id \
+        "SELECT COALESCE(SUM(b.total_amount),0.0), COUNT(DISTINCT b.id), COALESCE(AVG(b.total_amount),0.0) \
+         FROM bills b JOIN orders o ON o.id=b.order_id JOIN payments p ON p.bill_id=b.id \
          WHERE b.status='issued' AND p.status='paid' \
-         AND date(datetime(p.paid_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2",
-    ).bind(from).bind(to).fetch_one(db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+         AND date(datetime(p.paid_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR o.type=?3) AND (?4 IS NULL OR p.method=?4)",
+    ).bind(from).bind(to).bind(order_type).bind(payment_method)
+     .fetch_one(db).await.map_err(|e| { tracing::error!(?e, "report summary"); StatusCode::INTERNAL_SERVER_ERROR })?;
 
     let expenses_total: f64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(amount),0) FROM expenses WHERE status='active' \
-         AND date(datetime(recorded_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2",
-    ).bind(from).bind(to).fetch_one(db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        "SELECT COALESCE(SUM(amount),0.0) FROM expenses WHERE status='active' \
+         AND date(datetime(recorded_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR category=?3) AND (?4 IS NULL OR method=?4)",
+    ).bind(from).bind(to).bind(expense_category).bind(payment_method)
+     .fetch_one(db).await.map_err(|e| { tracing::error!(?e, "report expenses_total"); StatusCode::INTERNAL_SERVER_ERROR })?;
 
-    let daily_rows: Vec<(String, f64, i64)> = sqlx::query_as(
+    let cash_in_opening: f64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(opening_cash),0.0) FROM cash_sessions WHERE business_date BETWEEN ?1 AND ?2",
+    ).bind(from).bind(to).fetch_one(db).await.unwrap_or(0.0);
+
+    let daily_sales_rows: Vec<(String, f64, i64)> = sqlx::query_as(
         "SELECT date(datetime(p.paid_at,'+5 hours','+30 minutes')) AS day, \
          SUM(b.total_amount) AS sales, COUNT(DISTINCT b.id) AS bills \
-         FROM bills b JOIN payments p ON p.bill_id=b.id \
-         WHERE b.status='issued' AND p.status='paid' AND day BETWEEN ?1 AND ?2 \
+         FROM bills b JOIN orders o ON o.id=b.order_id JOIN payments p ON p.bill_id=b.id \
+         WHERE b.status='issued' AND p.status='paid' \
+         AND date(datetime(p.paid_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR o.type=?3) AND (?4 IS NULL OR p.method=?4) \
          GROUP BY day ORDER BY day",
-    ).bind(from).bind(to).fetch_all(db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    ).bind(from).bind(to).bind(order_type).bind(payment_method)
+     .fetch_all(db).await.map_err(|e| { tracing::error!(?e, "report daily_rows"); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    let daily_expense_rows: Vec<(String, f64)> = sqlx::query_as(
+        "SELECT date(datetime(recorded_at,'+5 hours','+30 minutes')) AS day, COALESCE(SUM(amount),0.0) \
+         FROM expenses WHERE status='active' \
+         AND date(datetime(recorded_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR category=?3) AND (?4 IS NULL OR method=?4) \
+         GROUP BY day ORDER BY day",
+    ).bind(from).bind(to).bind(expense_category).bind(payment_method)
+     .fetch_all(db).await.unwrap_or_default();
+
+    let mut daily_map: std::collections::BTreeMap<String, (f64, i64, f64)> = std::collections::BTreeMap::new();
+    for (d, s, b) in daily_sales_rows {
+        daily_map.insert(d, (s, b, 0.0));
+    }
+    for (d, ex) in daily_expense_rows {
+        daily_map.entry(d).and_modify(|e| e.2 = ex).or_insert((0.0, 0, ex));
+    }
 
     let payment_rows: Vec<(String, f64, i64)> = sqlx::query_as(
         "SELECT p.method, SUM(p.amount), COUNT(*) \
-         FROM payments p JOIN bills b ON b.id=p.bill_id \
+         FROM payments p JOIN bills b ON b.id=p.bill_id JOIN orders o ON o.id=b.order_id \
          WHERE b.status='issued' AND p.status='paid' \
          AND date(datetime(p.paid_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR o.type=?3) AND (?4 IS NULL OR p.method=?4) \
          GROUP BY p.method ORDER BY p.method",
-    ).bind(from).bind(to).fetch_all(db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    ).bind(from).bind(to).bind(order_type).bind(payment_method)
+     .fetch_all(db).await.map_err(|e| { tracing::error!(?e, "report payment_rows"); StatusCode::INTERNAL_SERVER_ERROR })?;
 
     let service_rows: Vec<(String, f64, i64)> = sqlx::query_as(
         "SELECT o.type, SUM(b.total_amount), COUNT(DISTINCT b.id) \
          FROM bills b JOIN orders o ON o.id=b.order_id JOIN payments p ON p.bill_id=b.id \
          WHERE b.status='issued' AND p.status='paid' \
          AND date(datetime(p.paid_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR o.type=?3) AND (?4 IS NULL OR p.method=?4) \
          GROUP BY o.type ORDER BY o.type",
-    ).bind(from).bind(to).fetch_all(db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    ).bind(from).bind(to).bind(order_type).bind(payment_method)
+     .fetch_all(db).await.map_err(|e| { tracing::error!(?e, "report service_rows"); StatusCode::INTERNAL_SERVER_ERROR })?;
 
     let expense_rows: Vec<(String, f64, i64)> = sqlx::query_as(
         "SELECT category, SUM(amount), COUNT(*) FROM expenses WHERE status='active' \
          AND date(datetime(recorded_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR category=?3) AND (?4 IS NULL OR method=?4) \
          GROUP BY category ORDER BY SUM(amount) DESC",
-    ).bind(from).bind(to).fetch_all(db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    ).bind(from).bind(to).bind(expense_category).bind(payment_method)
+     .fetch_all(db).await.map_err(|e| { tracing::error!(?e, "report expense_rows"); StatusCode::INTERNAL_SERVER_ERROR })?;
 
-    let session_rows: Vec<(String, f64, f64, f64, Option<f64>, Option<f64>, Option<f64>, Option<String>)> = sqlx::query_as(
+    let session_rows: Vec<(String, f64, f64, f64, Option<f64>, Option<f64>, Option<f64>, Option<String>, String, String, Option<String>)> = sqlx::query_as(
         "SELECT cs.business_date,cs.opening_cash, \
-         COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.cash_session_id=cs.id AND p.method='cash' AND p.status='paid'),0), \
-         COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'),0), \
-         cs.expected_closing_cash, cs.actual_closing_cash, cs.variance, cs.closed_at \
-         FROM cash_sessions cs WHERE cs.business_date BETWEEN ?1 AND ?2 ORDER BY cs.business_date DESC",
-    ).bind(from).bind(to).fetch_all(db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+         COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.cash_session_id=cs.id AND p.method='cash' AND p.status='paid'),0.0), \
+         COALESCE((SELECT SUM(e.amount) FROM expenses e WHERE e.cash_session_id=cs.id AND e.method='cash' AND e.status='active'),0.0), \
+         cs.expected_closing_cash, cs.actual_closing_cash, cs.variance, cs.closed_at, \
+         u.display_name, datetime(cs.opened_at,'+5 hours','+30 minutes'), cu.display_name \
+         FROM cash_sessions cs JOIN users u ON u.id=cs.opened_by LEFT JOIN users cu ON cu.id=cs.closed_by \
+         WHERE cs.business_date BETWEEN ?1 AND ?2 ORDER BY cs.business_date DESC",
+    ).bind(from).bind(to).fetch_all(db).await.map_err(|e| { tracing::error!(?e, "report session_rows"); StatusCode::INTERNAL_SERVER_ERROR })?;
 
-    let daily = serde_json::Value::Array(daily_rows.iter().map(|(d, s, b)| serde_json::json!({"date":d,"sales":fmt2(*s),"bills":b})).collect());
+    let order_payment_rows: Vec<(i64, i64, String, String, Option<String>, Option<String>, f64, f64, Option<f64>, Option<f64>, String, String)> = sqlx::query_as(
+        "SELECT b.bill_number, o.order_number, datetime(p.paid_at,'+5 hours','+30 minutes'), o.type, o.customer_name, \
+         (SELECT GROUP_CONCAT(oi.product_name_snapshot||' x'||CAST(CAST(oi.quantity AS INTEGER) AS TEXT), ', ') FROM order_items oi WHERE oi.order_id=o.id AND oi.is_voided=0), \
+         b.subtotal, b.total_amount, p.amount_received, p.change_given, p.method, u.display_name \
+         FROM bills b JOIN orders o ON o.id=b.order_id JOIN payments p ON p.bill_id=b.id JOIN users u ON u.id=b.created_by \
+         WHERE b.status='issued' AND p.status='paid' \
+         AND date(datetime(p.paid_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR o.type=?3) AND (?4 IS NULL OR p.method=?4) \
+         ORDER BY p.paid_at DESC LIMIT 2000",
+    ).bind(from).bind(to).bind(order_type).bind(payment_method)
+     .fetch_all(db).await.map_err(|e| { tracing::error!(?e, "report order_payment_rows"); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    let expense_detail_rows: Vec<(i64, String, String, String, String, f64, String, Option<String>, String, Option<String>)> = sqlx::query_as(
+        "SELECT e.expense_number, datetime(e.recorded_at,'+5 hours','+30 minutes'), e.category, e.description, \
+         e.method, e.amount, e.status, e.receipt_reference, u.display_name, e.cancellation_reason \
+         FROM expenses e JOIN users u ON u.id=e.recorded_by \
+         WHERE date(datetime(e.recorded_at,'+5 hours','+30 minutes')) BETWEEN ?1 AND ?2 \
+         AND (?3 IS NULL OR e.category=?3) AND (?4 IS NULL OR e.method=?4) \
+         ORDER BY e.recorded_at DESC LIMIT 2000",
+    ).bind(from).bind(to).bind(expense_category).bind(payment_method)
+     .fetch_all(db).await.map_err(|e| { tracing::error!(?e, "report expense_detail_rows"); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    let daily = serde_json::Value::Array(daily_map.iter().map(|(d, (s, b, ex))| serde_json::json!({"date":d,"sales":fmt2(*s),"bills":b,"expenses":fmt2(*ex)})).collect());
     let payment_breakdown = serde_json::Value::Array(payment_rows.iter().map(|(m, a, t)| serde_json::json!({"method":m,"amount":fmt2(*a),"transactions":t})).collect());
     let service_breakdown = serde_json::Value::Array(service_rows.iter().map(|(s, a, b)| serde_json::json!({"service":s,"amount":fmt2(*a),"bills":b})).collect());
     let expense_breakdown = serde_json::Value::Array(expense_rows.iter().map(|(c, a, r)| serde_json::json!({"category":c,"amount":fmt2(*a),"records":r})).collect());
-    let cash_sessions = serde_json::Value::Array(session_rows.iter().map(|(bd, op, cs, ce, exp, act, var, ca)| serde_json::json!({
+    let cash_sessions = serde_json::Value::Array(session_rows.iter().map(|(bd, op, cs, ce, exp, act, var, ca, ob, oa, cb)| serde_json::json!({
         "business_date":bd,"opening_cash":fmt2(*op),"cash_sales":fmt2(*cs),"cash_expenses":fmt2(*ce),
-        "expected_closing_cash":exp.map(fmt2),"actual_closing_cash":act.map(fmt2),"variance":var.map(fmt2),"closed_at":ca
+        "expected_closing_cash":exp.map(fmt2),"actual_closing_cash":act.map(fmt2),"variance":var.map(fmt2),
+        "closed_at":ca,"opened_by":ob,"opened_at":oa,"closed_by":cb
+    })).collect());
+    let order_payments = serde_json::Value::Array(order_payment_rows.iter().map(|(bn, on, pa, ot, cn, items, sub, tot, rec, chg, pm, cash)| serde_json::json!({
+        "bill_number":bn,"order_number":on,"paid_at":pa,"order_type":ot,"customer_name":cn,
+        "items_summary":items.as_deref().unwrap_or(""),"subtotal":fmt2(*sub),"total_amount":fmt2(*tot),
+        "amount_received":fmt2(rec.unwrap_or(*tot)),"change_given":fmt2(chg.unwrap_or(0.0)),
+        "payment_method":pm,"cashier_name":cash
+    })).collect());
+    let expenses_detail = serde_json::Value::Array(expense_detail_rows.iter().map(|(en, ra, cat, desc, m, amt, st, rref, rb, creason)| serde_json::json!({
+        "expense_number":en,"recorded_at":ra,"category":cat,"description":desc,"method":m,
+        "amount":fmt2(*amt),"status":st,"receipt_reference":rref,"recorded_by":rb,"cancellation_reason":creason
     })).collect());
 
-    let _ = colombo_offset; // used in SQL above
     Ok(serde_json::json!({
+        "restaurant_name": restaurant_name, "generated_at": generated_at,
         "from": from, "to": to, "timezone": "Asia/Colombo",
-        "summary": {"sales":fmt2(sales),"bill_count":bill_count,"average_bill":fmt2(avg_bill),"expenses":fmt2(expenses_total),"sales_less_expenses":fmt2(sales-expenses_total)},
+        "filters": {
+            "order_type": order_type.unwrap_or("all"),
+            "payment_method": payment_method.unwrap_or("all"),
+            "expense_category": expense_category.unwrap_or("all")
+        },
+        "summary": {"sales":fmt2(sales),"bill_count":bill_count,"average_bill":fmt2(avg_bill),"expenses":fmt2(expenses_total),"sales_less_expenses":fmt2(sales-expenses_total),"cash_in_opening":fmt2(cash_in_opening)},
         "daily": daily, "payment_breakdown": payment_breakdown, "service_breakdown": service_breakdown,
         "expense_breakdown": expense_breakdown, "cash_sessions": cash_sessions,
+        "order_payments": order_payments, "expenses_detail": expenses_detail,
         "profit_note": "Sales less recorded expenses is an operating estimate, not net profit."
     }))
 }
@@ -1557,7 +1851,10 @@ async fn reports(State(state): State<AppState>, headers: HeaderMap, Query(range)
     let from = range.from.as_deref().unwrap_or("2000-01-01");
     let to = range.to.as_deref().unwrap_or("2999-12-31");
     if !valid_report_date(from) || !valid_report_date(to) || from > to { return Err(StatusCode::BAD_REQUEST); }
-    let payload = report_payload(&state.db, from, to).await?;
+    let order_type = range.order_type.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let payment_method = range.payment_method.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let expense_category = range.expense_category.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    let payload = report_payload_filtered(&state.db, from, to, order_type, payment_method, expense_category).await?;
     Ok(Json(payload))
 }
 
@@ -1608,18 +1905,15 @@ async fn update_email_delivery_settings(State(state): State<AppState>, headers: 
     let owner = require_owner(&state, &headers).await?;
     let recipient = request.recipient_email.trim().to_lowercase();
     let time = request.send_time.trim();
-    let smtp_host = request.smtp_host.trim().to_lowercase();
-    let smtp_username = request.smtp_username.trim();
-    let sender_email = request.sender_email.trim().to_lowercase();
-    let smtp_security = request.smtp_security.trim().to_lowercase();
     let valid_email = |e: &str| e.len() <= 254 && e.contains('@') && !e.chars().any(char::is_whitespace) && e.rsplit_once('@').map(|(l,d)| !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.')).unwrap_or(false);
     let valid_time = time.len() == 5 && time.as_bytes()[2] == b':' && time[..2].parse::<u8>().map(|h| h<24).unwrap_or(false) && time[3..5].parse::<u8>().map(|m| m<60).unwrap_or(false);
-    if request.enabled && (!valid_email(&recipient) || !valid_time) { return Err(StatusCode::BAD_REQUEST); }
-    let smtp_configured = !smtp_host.is_empty() || !smtp_username.is_empty() || !sender_email.is_empty();
-    if smtp_configured && (smtp_host.len() > 253 || smtp_username.len() > 254 || !valid_email(&sender_email) || !(1..=65535).contains(&request.smtp_port) || !matches!(smtp_security.as_str(), "starttls"|"tls")) { return Err(StatusCode::BAD_REQUEST); }
-    if request.enabled && !smtp_configured { return Err(StatusCode::PRECONDITION_FAILED); }
-    sqlx::query("UPDATE email_delivery_settings SET enabled=?1,recipient_email=?2,send_time=?3,smtp_host=?4,smtp_port=?5,smtp_username=?6,sender_email=?7,smtp_security=?8,updated_by=?9,updated_at=datetime('now') WHERE singleton_id=1")
-        .bind(request.enabled).bind(&recipient).bind(time).bind(&smtp_host).bind(request.smtp_port).bind(smtp_username).bind(&sender_email).bind(&smtp_security).bind(&owner.id)
+    if !valid_email(&recipient) || !valid_time { return Err(StatusCode::BAD_REQUEST); }
+    let smtp_host = request.smtp_host.as_deref().map(|s| s.trim().to_lowercase());
+    let smtp_username = request.smtp_username.as_deref().map(str::trim);
+    let sender_email = request.sender_email.as_deref().map(|s| s.trim().to_lowercase());
+    let smtp_security = request.smtp_security.as_deref().map(|s| s.trim().to_lowercase());
+    sqlx::query("UPDATE email_delivery_settings SET enabled=?1,recipient_email=?2,send_time=?3,smtp_host=COALESCE(?4,smtp_host),smtp_port=COALESCE(?5,smtp_port),smtp_username=COALESCE(?6,smtp_username),sender_email=COALESCE(?7,sender_email),smtp_security=COALESCE(?8,smtp_security),updated_by=?9,updated_at=datetime('now') WHERE singleton_id=1")
+        .bind(request.enabled).bind(&recipient).bind(time).bind(smtp_host).bind(request.smtp_port).bind(smtp_username).bind(sender_email).bind(smtp_security).bind(&owner.id)
         .execute(&state.db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let s = sqlx::query_as::<_, EmailDeliverySettings>(
         "SELECT enabled,recipient_email,send_time,timezone_name,smtp_host,smtp_port,smtp_username,sender_email,smtp_security,updated_at FROM email_delivery_settings WHERE singleton_id=1",
@@ -1651,14 +1945,17 @@ async fn system_diagnostics(State(state): State<AppState>, headers: HeaderMap)
     }))
 }
 
-fn perform_database_backup(db_path: &str) -> Result<BackupCreated, StatusCode> {
+fn prepare_backup_destination() -> Result<(std::path::PathBuf, String, u64), StatusCode> {
     let profile = env::var("USERPROFILE").or_else(|_| env::var("HOME")).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let backup_dir = std::path::PathBuf::from(profile).join("Documents").join("F DORA Backups");
     std::fs::create_dir_all(&backup_dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.as_secs();
     let filename = format!("fdora-backup-{epoch}-{}.db", random_secret(6));
     let path = backup_dir.join(&filename);
-    std::fs::copy(db_path, &path).map_err(|e| { tracing::error!(?e, "sqlite backup copy failed"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok((path, filename, epoch))
+}
+
+fn finalize_backup_checksum(path: std::path::PathBuf, filename: String, epoch: u64) -> Result<BackupCreated, StatusCode> {
     let metadata = std::fs::metadata(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if metadata.len() == 0 { let _ = std::fs::remove_file(&path); return Err(StatusCode::INTERNAL_SERVER_ERROR); }
     let mut file = std::fs::File::open(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -1671,11 +1968,91 @@ fn perform_database_backup(db_path: &str) -> Result<BackupCreated, StatusCode> {
     Ok(BackupCreated { filename, path: path.to_string_lossy().into_owned(), size_bytes: metadata.len(), sha256, created_at_epoch: epoch })
 }
 
+#[derive(Deserialize)]
+struct ResetTestDataRequest {
+    password: String,
+}
+
+async fn reset_test_data(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<ResetTestDataRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let owner = require_owner(&state, &headers).await.map_err(|s| {
+        (s, Json(serde_json::json!({ "message": "Owner authentication required." })))
+    })?;
+
+    if payload.password.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "message": "Enter your owner password to reset test data." })),
+        ));
+    }
+
+    let password_hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?1")
+        .bind(&owner.id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|_| {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "message": "Could not verify owner account." })))
+        })?;
+
+    if !verify_password(&payload.password, &password_hash) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "message": "Incorrect owner password." })),
+        ));
+    }
+
+    let mut tx = state.db.begin().await.map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "message": "Could not start reset transaction." })))
+    })?;
+
+    for table in [
+        "kitchen_ticket_items",
+        "kitchen_tickets",
+        "payments",
+        "bills",
+        "order_items",
+        "orders",
+        "expenses",
+        "cash_sessions",
+        "email_delivery_jobs",
+    ] {
+        let query = format!("DELETE FROM {table}");
+        sqlx::query(&query).execute(&mut *tx).await.map_err(|_| {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "message": "Could not clear test data." })))
+        })?;
+    }
+
+    tx.commit().await.map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "message": "Could not commit test data reset." })))
+    })?;
+
+    sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,details) VALUES(?1,'test_data.reset','system',?2)")
+        .bind(&owner.id)
+        .bind(serde_json::json!({ "cleared": ["orders", "bills", "payments", "kitchen_tickets", "expenses", "cash_sessions", "email_delivery_jobs"] }).to_string())
+        .execute(&state.db)
+        .await
+        .ok();
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "All test orders, bills, payments, expenses, cash sessions, and queued email jobs have been cleared."
+    })))
+}
+
 async fn create_database_backup(State(state): State<AppState>, headers: HeaderMap)
     -> Result<Json<BackupCreated>, StatusCode> {
     let owner = require_owner(&state, &headers).await?;
-    let db_path = state.db_path.clone();
-    let backup = tokio::task::spawn_blocking(move || perform_database_backup(&db_path))
+    let (path, filename, epoch) = prepare_backup_destination()?;
+    let path_str = path.to_string_lossy().into_owned();
+    sqlx::query("VACUUM INTO ?1")
+        .bind(&path_str)
+        .execute(&state.db)
+        .await
+        .map_err(|e| { tracing::error!(?e, "sqlite backup vacuum failed"); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let backup = tokio::task::spawn_blocking(move || finalize_backup_checksum(path, filename, epoch))
         .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
     sqlx::query("INSERT INTO audit_logs(actor_id,action,entity_type,details) VALUES(?1,'database.backup.created','backup',?2)")
         .bind(&owner.id).bind(serde_json::json!({"filename":backup.filename,"size_bytes":backup.size_bytes}).to_string())
@@ -1752,7 +2129,18 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(email::run_scheduler(db.clone()));
 
-    let state = AppState { db, db_path };
+    let cors = CorsLayer::new()
+        .allow_origin([
+            "http://tauri.localhost".parse().expect("valid origin"),
+            "https://tauri.localhost".parse().expect("valid origin"),
+            "tauri://localhost".parse().expect("valid origin"),
+            "http://localhost:1420".parse().expect("valid origin"),
+            "http://127.0.0.1:1420".parse().expect("valid origin"),
+        ])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::OPTIONS])
+        .allow_headers([AUTHORIZATION, CONTENT_TYPE]);
+
+    let state = AppState { db };
     let app = Router::new()
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
@@ -1769,6 +2157,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/tables/manage", get(list_managed_tables))
         .route("/api/v1/tables/:table_id", patch(update_dining_table))
         .route("/api/v1/orders", get(list_orders).post(create_order))
+        .route("/api/v1/pos/checkout", post(pos_checkout))
         .route("/api/v1/orders/:order_id/items", post(add_order_items))
         .route("/api/v1/orders/:order_id/bill", get(preview_order_bill))
         .route("/api/v1/orders/:order_id/pay", post(pay_order_cash))
@@ -1778,7 +2167,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/expenses", get(list_expenses).post(create_expense))
         .route("/api/v1/expenses/:expense_id/cancel", post(cancel_expense))
         .route("/api/v1/cash-session", get(get_cash_session))
-        .route("/api/v1/cash-sessions", post(open_cash_session))
+        .route("/api/v1/cash-sessions", get(list_cash_sessions).post(open_cash_session))
         .route("/api/v1/cash-sessions/:session_id/close", post(close_cash_session))
         .route("/api/v1/settings/restaurant", get(get_restaurant_settings).patch(update_restaurant_settings))
         .route("/api/v1/settings/email-delivery", get(get_email_delivery_settings).patch(update_email_delivery_settings))
@@ -1791,7 +2180,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/admin/users/:user_id", patch(update_staff_user))
         .route("/api/v1/admin/users/:user_id/reset-password", post(reset_staff_password))
         .route("/api/v1/admin/audit-logs", get(admin_list_audit_logs))
+        .route("/api/v1/admin/reset-test-data", post(reset_test_data))
         .with_state(state)
+        .layer(cors)
         .layer(TraceLayer::new_for_http());
 
     let host = env::var("FDORA_API_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
