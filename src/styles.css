@@ -4238,7 +4238,7 @@ footer span {
     width: 72mm;
     max-width: 72mm;
     margin: 0;
-    padding: 2mm 1.5mm 4mm;
+    padding: 2mm 2mm 4mm;
     border: 0 !important;
     box-shadow: none !important;
     background: #fff !important;
@@ -4846,7 +4846,7 @@ footer span {
 }
 
 /* Xprinter XP-80T (80mm roll, 72mm printable width) single-page dynamic receipt print */
-@page{size:72mm auto;margin:0}
+@page{size:80mm auto;margin:2mm 4mm}
 @media print{
   html,body,#root,.app-shell,.main-area,.page-content{height:0 !important;min-height:0 !important;overflow:visible !important;margin:0 !important;padding:0 !important;background:#fff !important}
   .receipt-panel{position:fixed !important;left:0 !important;top:0 !important;width:100% !important;max-width:100% !important;margin:0 !important;padding:2mm 2mm 4mm !important;box-shadow:none !important;border:0 !important;visibility:visible !important;font-size:13px !important}
